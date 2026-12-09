@@ -4,15 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FAQ and troubleshooting · acceptance-optimizer</title>
-<meta name="description" content="Is the installer safe to pipe to bash, what acceptance-optimizer changes and how to undo it, why it ran everything, escapes and the score cap, turning hooks off, privacy, licence and where to report problems.">
+<meta name="description" content="What acceptance-optimizer changes in your repository and how to undo all of it, whether it sends your code anywhere (it does not), installer safety, why it sometimes runs everything, the score cap, and where to get help.">
 <meta property="og:title" content="acceptance-optimizer FAQ and troubleshooting">
-<meta property="og:description" content="Trust, undo, privacy and troubleshooting for acceptance-optimizer.">
+<meta property="og:description" content="What it changes, how to undo it, privacy and troubleshooting for acceptance-optimizer.">
 __HEAD__
 </head>
 <body>
 __HEADER__
 <main id="main" class="wrap doc">
   <h1>FAQ and troubleshooting</h1>
+  <p class="lead">What it changes, how to undo it, what stays private, and what to do when a run surprises you.</p>
 
   <h2 id="trust">Trust and safety</h2>
 
@@ -69,6 +70,9 @@ __HEADER__
 
   <h3 id="accept-not-found"><code>accept: command not found</code> in my own shell</h3>
   <p>The plugin puts <code>accept</code> on the path of Claude Code's Bash tool only. In your shell, use <code>scripts/accept</code> in a wired repository, or the <a href="install.html#oneline">one-line installer</a>, and add <code>~/.local/bin</code> to <code>PATH</code> if it says so.</p>
+
+  <h3 id="needs">What does it need?</h3>
+  <p>Python 3.9 or newer and git, on macOS or Linux. The plugin needs Claude Code 2.1.292 or later for the one-command install (older versions use the <a href="install.html#terminal-older">two-command form</a>). It does not run in claude.ai chat or in Claude Code cloud sessions, which do not load plugins installed on your computer; there, a repository that setup has wired can still call <code>scripts/accept run</code> like any script. <a href="install.html#not-supported">Details</a>.</p>
 
   <h3 id="windows">Does it work on Windows?</h3>
   <p>Not tested. The hooks need <code>python3</code> and a POSIX system, and switch themselves off on Windows rather than fail.</p>

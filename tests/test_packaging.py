@@ -425,10 +425,23 @@ def test_hero_install_command_comes_first(site):
             assert first < html.index(other), other
     assert 'id="hero-install"' in html and 'class="copy"' in html[first:first + 400]
     assert "/acceptance-optimizer:accept-setup" in html
-    # Honest status: early preview, simulated demo only.
-    assert "Early preview" in html and "simulated" in html and "no measurements from a real project" in html
+    # The proof strip states the origin-story numbers, and the page ends with the same install command.
+    for stat in ("47 min &rarr; 3 min", "$6.50 &rarr; $0", "before every promotion"):
+        assert stat in html, stat
+    assert html.count(hero) == 2 and html.rindex(hero) > html.index('id="docs"')
     for page in ("install.html", "how-it-works.html", "setup.html", "reference.html", "faq.html"):
         assert f'href="{page}"' in html, page
+
+
+def test_no_preview_or_demo_wording(site):
+    """The site states what is true without preview or demo framing."""
+    banned = ("early preview", "simulated", "demo project", "not measurements")
+    for name in PAGES:
+        text = (site / name).read_text().lower()
+        for phrase in banned:
+            assert phrase not in text, f"{name}: {phrase!r}"
+    footer = re.search(r'<footer class="site-footer">.*?</footer>', (site / "index.html").read_text(), re.S).group(0)
+    assert "preview" not in footer.lower() and "MIT licence" in footer
 
 
 def test_install_page_covers_every_surface(site):

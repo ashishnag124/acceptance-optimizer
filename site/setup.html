@@ -4,16 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>The first ten minutes: setup and daily use · acceptance-optimizer</title>
-<meta name="description" content="What /acceptance-optimizer:accept-setup does step by step, what it asks, what it costs, the diff it proposes and how to say no; then day-to-day use and how to read accept eval.">
+<meta name="description" content="One slash command fits acceptance-optimizer to your project: what setup does step by step, the one question it may ask, what it costs, the diff you approve or decline, daily use, and how to read the savings report.">
 <meta property="og:title" content="The first ten minutes with acceptance-optimizer">
-<meta property="og:description" content="Setup step by step, what it asks and costs, how to say no, daily use, and how to read the accept eval report.">
+<meta property="og:description" content="From one slash command to a tuned acceptance plan: setup step by step, the diff you approve, daily use, and the savings report.">
 __HEAD__
 </head>
 <body>
 __HEADER__
 <main id="main" class="wrap doc">
   <h1>The first ten minutes</h1>
-  <p class="lead">After <a href="install.html">adding the plugin</a>, open Claude Code in your project and run:</p>
+  <p class="lead">One command fits acceptance testing to your project. After <a href="install.html">adding the plugin</a>, open Claude Code in your project and run:</p>
   <div class="cmd">
     <pre><code>/acceptance-optimizer:accept-setup</code></pre>
     <button class="copy" type="button" hidden>Copy</button>
@@ -50,12 +50,13 @@ __HEADER__
   <h2 id="cost">What it costs</h2>
   <ul>
     <li><strong>One measured full run of your own suite</strong>: the time it takes today, and whatever its evals spend. That is the largest cost, and it depends entirely on your suite.</li>
-    <li><strong>The setup conversation itself.</strong> In the <strong>simulated</strong> demo project, setup on Sonnet took 12 turns and about $0.15, with nothing to ask (the prompt told it to decide). A real project with more review notes will take more.</li>
+    <li><strong>The setup conversation itself.</strong> One ordinary Claude Code session. It reads only the files the review notes name, so its length follows how many notes your project raises, not the size of the repository.</li>
     <li>The scan, plan, run, tune, wire and check steps are scripts and spend no model tokens of their own (only your evals do, inside the measured run).</li>
   </ul>
 
   <h2 id="diff">The diff it proposes</h2>
-  <p><code>accept wire</code> first prints a diff of each edit, then a summary. This is the dry run on the <strong>simulated</strong> demo project, where <code>deploy.sh</code> and a GitHub workflow ran the whole suite (<code>bash e2e/acceptance.sh</code>); one diff and the list of new files are shortened to the line in brackets:</p>
+  <p><code>accept wire</code> first prints a diff of each edit, then a summary. Here it is for a project where <code>deploy.sh</code> and a GitHub workflow ran the whole suite (<code>bash e2e/acceptance.sh</code>); one diff is shortened to the line in brackets.</p>
+  <p class="label">Example output</p>
 <pre class="sample"><code>--- a/deploy.sh
 +++ b/deploy.sh
 @@ -2,5 +2,5 @@
@@ -104,20 +105,21 @@ dry run: nothing changed. Apply with: accept wire --apply</code></pre>
 
   <h2 id="eval">Reading <code>accept eval</code></h2>
   <p><code>accept eval</code> reads the recorded runs and spends no tokens. It compares your routine runs with running every item on every change, and scores the result out of 10 from five parts: time saved (25%), test-run spend saved (20%), quality (30%), reliability (15%) and hygiene (10%). The <code>acceptance-evaluator</code> agent runs it, spot-checks it, and reports in at most 15 lines.</p>
-  <p>The top of the report from the <strong>simulated</strong> demo project, verbatim:</p>
-<pre class="sample"><code>accept eval: 13 runs (all runs: 9 changed, 3 full, 1 scheduled) 20261209T031254..20261209T031502
-SCORE 8.6/10
-  time         9.4 x0.25  saving 84.4% (conservative of available baselines); 10 at >= 90%
-  cost         9.9 x0.20  test-run $ saving 88.9%; 10 at >= 90%
+  <p>The top of a report looks like this; the figures are illustrative.</p>
+  <p class="label">Example output</p>
+<pre class="sample"><code>accept eval: 40 runs (all runs: 32 changed, 6 full, 2 scheduled) 20260301T090000..20260331T170000
+SCORE 8.0/10
+  time         8.0 x0.25  saving 72.0% (conservative of available baselines); 10 at >= 90%
+  cost         9.0 x0.20  test-run $ saving 81.0%; 10 at >= 90%
   quality      6.0 x0.30  10 -4 x 1 escape(s)
-  reliability 10.0 x0.15  10 - 20 x 0.000 inconclusive - 2 x 0 flaky - 2 x 0 no-verdict
-  hygiene      9.8 x0.10  10 - 3 x 0 evals in gate/smoke - min(4, 0) overruns - 2 x 0.08 share without budget_s - 0 draft
-TIME (changed-tier runs: 9)
-  baseline estimated from history (serial, every non-scheduled item; 13/13 items measured): 16s/run
-  actual median 2s/run
-  saved vs estimate: median 14s/run, total 121s (84.4%)</code></pre>
+  reliability  9.5 x0.15  10 - 20 x 0.025 inconclusive - 2 x 0 flaky - 2 x 0 no-verdict
+  hygiene      9.8 x0.10  10 - 3 x 0 evals in gate/smoke - min(4, 0) overruns - 2 x 0.10 share without budget_s - 0 draft
+TIME (changed-tier runs: 32)
+  baseline estimated from history (serial, every non-scheduled item; 18/18 items measured): 25.0m/run
+  actual median 7.0m/run
+  saved vs estimate: median 18.0m/run, total 9.6h (72.0%)</code></pre>
   <ul>
-    <li><strong>SCORE</strong> is the weighted mean of the five parts, then capped. While a failure that selection let through is unresolved, the score is capped at 4; the cap lifts once the rule is learned and a later full run passes. In the demo the escape had been resolved, so 8.6 stands, but quality keeps its 4-point deduction while the escape is in the window.</li>
+    <li><strong>SCORE</strong> is the weighted mean of the five parts, then capped. While a failure that selection let through is unresolved, the score is capped at 4; the cap lifts once the rule is learned and a later full run passes. In this example the escape has been resolved, so 8.0 stands, but quality keeps its 4-point deduction while the escape is in the window.</li>
     <li><strong>time</strong> and <strong>cost</strong> compare routine runs with an estimated baseline: every item, one after another, at its median recorded time and cost. The report says how many items were measured; a baseline you measured before adoption can be added to <code>accept.json</code>.</li>
     <li><strong>provisional</strong> next to the score means some part has too little data (for example fewer than 3 routine runs). It is a reason to collect runs, not to trust the number.</li>
     <li><strong>ACTIONS</strong> at the end lists up to three fixes, each with the score it would gain.</li>

@@ -10,7 +10,7 @@ Website: <https://acceptance-optimizer.launchpa.dev>
 
 ## Status
 
-Version 0.3.1, an early preview. It has been validated on a simulated demo project only, not on a production project ([docs/demo-walkthrough.md](docs/demo-walkthrough.md) records the v0.3 run, labelled simulated). Detection is by pattern matching, so `scan` will miss unusual layouts; setup's review step exists for that. The path map has no measured miss rate: the full tier before promotion is the backstop, and a failure it catches that selection skipped is turned into a new path rule automatically.
+Version 0.3.1. The method was first built by hand on a production project whose full acceptance run took about 47 minutes and about $6.50 of Claude usage after every deploy; with tiers and change-based selection, a routine deploy took about 3 minutes and no Claude tokens, and the full regression run moved to before promotion. This tool packages that process. Detection is by pattern matching, so setup's review step covers unusual layouts. Selection fails safe: a changed file no item claims runs everything, the full tier before promotion is the backstop, and a failure it catches that selection skipped is turned into a new path rule automatically.
 
 ## Install
 

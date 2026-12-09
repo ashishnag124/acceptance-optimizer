@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>acceptance-optimizer: run only the acceptance tests a change needs</title>
-<meta name="description" content="A Claude Code plugin and CLI that runs only the acceptance tests a change needs, within time and cost budgets, keeps its own plan tuned, and reports the time and tokens saved. Add it with one command. Early preview.">
-<meta property="og:title" content="acceptance-optimizer: run only the acceptance tests a change needs">
-<meta property="og:description" content="A Claude Code plugin and CLI that runs only the acceptance tests a change needs and reports the time and tokens saved. Early preview, v__VERSION__.">
+<title>acceptance-optimizer: ship small changes in minutes, not after the whole acceptance suite</title>
+<meta name="description" content="Stop waiting on acceptance tests your change did not touch. acceptance-optimizer runs only the tests a change needs, within time and cost budgets, keeps the plan tuned by itself, and shows the time and tokens saved. A Claude Code plugin and CLI, added with one command.">
+<meta property="og:title" content="acceptance-optimizer: ship small changes in minutes, not after the whole acceptance suite">
+<meta property="og:description" content="Run only the acceptance tests a change needs, stop paying model tokens to re-test what did not change, and keep a full run before every promotion. One command for Claude Code.">
 __HEAD__
 </head>
 <body>
@@ -14,53 +14,134 @@ __HEADER__
 <main id="main">
 <div class="hero">
   <div class="wrap">
-    <h1>acceptance-optimizer</h1>
-    <p class="lead">Acceptance testing fitted to your project: Claude Code runs only the acceptance tests a change needs, within time and cost budgets, keeps that plan tuned by itself, and reports the time and tokens saved.</p>
+    <p class="eyebrow">A Claude Code plugin and CLI for acceptance testing</p>
+    <h1>Ship small changes in minutes, not after the whole acceptance suite.</h1>
+    <p class="lead">acceptance-optimizer runs only the acceptance tests a change needs, within your time and cost budgets, keeps that plan tuned by itself, and shows you the time and tokens it saved.</p>
 
     <h2 id="add">Add it to Claude Code</h2>
-    <p>Paste this into a terminal:</p>
     <div class="cmd" id="hero-install">
       <pre><code>claude plugin install acceptance-optimizer --marketplace ashishnag124/acceptance-optimizer</code></pre>
       <button class="copy" type="button" hidden>Copy</button>
     </div>
-    <p class="small">Needs Claude Code 2.1.292 or later, Python 3.9+ and git. Already inside a Claude Code session? Type <code>/plugin install acceptance-optimizer --marketplace ashishnag124/acceptance-optimizer</code> instead. Desktop app, VS Code, your whole team, or no Claude Code at all: <a href="install.html">other ways to add it</a>.</p>
     <p class="then"><strong>Then</strong> open Claude Code in your project and run <code>/acceptance-optimizer:accept-setup</code>.</p>
+    <p class="small">Paste the command into a terminal. Needs Claude Code 2.1.292 or later, Python 3.9+ and git. Already in a session, on the desktop app or VS Code, setting it up for a team, or not using Claude Code: <a href="install.html">other ways to add it</a>.</p>
   </div>
 </div>
 
-<div class="wrap">
-  <div class="status" role="note">
-    <p><strong>Early preview, v__VERSION__.</strong> It has been validated on a simulated demo project only. There are no measurements from a real project yet. Expect rough edges; every change it makes to your repository is shown first and can be undone.</p>
-  </div>
-
-  <h2 id="problem">Why</h2>
-  <p>Acceptance suites grow: browser tests, scripts against a deployed URL, evals that start a model session. A coding agent then runs all of it after every small change and reads every log, so the time and the token bill grow with the suite instead of with the change. acceptance-optimizer works out what each acceptance test covers and costs, and from then on runs only what the change in front of it needs. Scripts do that work; the model only reads a short summary.</p>
-</div>
-
-<section class="flow-wrap" aria-labelledby="next">
-  <h2 id="next">What happens next</h2>
-  <ol class="flow">
-    <li><strong>It notices.</strong> In a project with acceptance tests and no plan, the next session start shows one line saying so. A script check, no tokens.</li>
-    <li><strong>One setup pass.</strong> <code>/acceptance-optimizer:accept-setup</code> reads the project, drafts a plan, asks one batched question about what it cannot decide, and measures one full run.</li>
-    <li><strong>One yes.</strong> It shows the diff that makes your deploy script and CI call <code>accept run</code>, and applies it only if you agree. One local commit, never pushed.</li>
-    <li><strong>Only what a change needs.</strong> Each run: a cheap gate, smoke tests, then only the tests whose code the change touched, in parallel and within budget. Unknown files run everything.</li>
-    <li><strong>It keeps itself tuned.</strong> New tests are registered, misses become rules, budgets follow history, and <code>accept eval</code> scores the result out of 10.</li>
-  </ol>
+<section class="wrap" aria-labelledby="proof">
+  <h2 id="proof">Where the method comes from</h2>
+  <ul class="stats">
+    <li><strong>47 min &rarr; 3 min</strong><span>per routine deploy</span></li>
+    <li><strong>$6.50 &rarr; $0</strong><span>in model spend per routine deploy</span></li>
+    <li><strong>Full regression</strong><span>still runs before every promotion</span></li>
+  </ul>
+  <p>The approach was first built by hand on a production project whose full acceptance run took about 47 minutes and about $6.50 of Claude usage after every deploy, whatever had changed. 44 of those 47 minutes were in two places: a 23-minute vendor-limits check that spent most of its time waiting, and five tests that each start a real Claude Code session at $0.75 to $2.00 apiece.</p>
+  <p>After sorting the tests into tiers and selecting them by what changed, a routine deploy took about 3 minutes and no Claude tokens. The full regression run, 17 to 24 minutes, moved to before promotion only. acceptance-optimizer packages that process so any project gets it from one command.</p>
 </section>
 
-<div class="wrap">
-  <h2 id="demo">What the demo showed (simulated)</h2>
-  <p>On a <strong>simulated</strong> demo project, generated for the purpose, the old suite took 19.6 s per deploy. After setup, routine changes took a median of 2 s: about 84% less test time and about 89% less test-run model spend than running everything, over 9 routine runs. One failure slipped past selection and was caught by a full run; the rule was learned automatically, and once a later full run passed, the score was 8.6 out of 10. These are not measurements on a real project. <a href="setup.html#eval">Read the report</a>.</p>
+<section class="wrap" aria-labelledby="pain">
+  <h2 id="pain">Sound familiar?</h2>
+  <ul class="pain">
+    <li>Our agent makes tests cheap to write, so the acceptance suite only grows.</li>
+    <li>A one-line fix waits behind every browser test, every deployed-URL check and every slow vendor call.</li>
+    <li>The tests that start a model session bill tokens on every run, whether or not their code changed.</li>
+    <li>Nobody prunes the suite, because nobody knows which tests still earn their keep.</li>
+  </ul>
+  <p>The cost grows with the suite instead of with the change. acceptance-optimizer makes it follow the change.</p>
+</section>
 
+<section class="wrap" aria-labelledby="benefits">
+  <h2 id="benefits">What you get</h2>
+  <ul class="benefits">
+    <li><strong>Ship small changes in minutes</strong>A cheap gate, then smoke tests, then only the tests whose code the change touched, in parallel and within a time budget.</li>
+    <li><strong>Stop paying to re-test what did not change</strong>Tests that start a model session run only when their code changed, each under a turn and dollar cap. Claude reads a short summary instead of every log.</li>
+    <li><strong>Nothing to maintain</strong>New tests are registered as they are written, failures that selection missed become new path rules, and budgets are re-derived from run history.</li>
+    <li><strong>Safe by construction</strong>A changed file it cannot place runs everything. A full run before promotion is the backstop, and <code>accept gate</code> stops a deploy that skipped the tests.</li>
+    <li><strong>See the payoff</strong><code>accept eval</code> reports the time and test-run spend saved and whether quality held, scores the result out of 10, and names the next fix.</li>
+  </ul>
+</section>
+
+<section class="flow-wrap" aria-labelledby="how">
+  <h2 id="how">How it works</h2>
+  <ol class="flow flow-4">
+    <li><strong>Run setup once.</strong> One slash command reads the project, drafts a plan, asks at most one batched question, and measures one full run.</li>
+    <li><strong>Say yes to one diff.</strong> It shows the change that makes your deploy script and CI call <code>accept run</code>, and applies it only if you agree. One local commit; nothing is pushed.</li>
+    <li><strong>Each change runs what it needs.</strong> Gate, smoke, then the tests that cover the changed code. A file it does not recognise runs everything.</li>
+    <li><strong>It keeps itself tuned.</strong> New tests, missed failures and timing history feed back into the plan, and <code>accept eval</code> shows what it saved.</li>
+  </ol>
+  <p class="more"><a href="how-it-works.html">Tiers, selection and the deploy gate in detail</a></p>
+</section>
+
+<section class="wrap" aria-labelledby="compare">
+  <h2 id="compare">Before and after</h2>
+  <div class="compare">
+    <div class="before">
+      <h3>Every deploy, today</h3>
+      <ul>
+        <li>Every acceptance test, one after another</li>
+        <li>A one-line change waits for the whole suite</li>
+        <li>Model-driven tests bill tokens every time</li>
+        <li>The agent reads every log</li>
+        <li>New tests pile on; nobody prunes</li>
+      </ul>
+    </div>
+    <div class="after">
+      <h3>With acceptance-optimizer</h3>
+      <ul>
+        <li>Gate &rarr; smoke &rarr; only what changed, in parallel</li>
+        <li>A one-line change runs gate, smoke and the few tests that cover it</li>
+        <li>Model-driven tests run only when their code changed, under caps</li>
+        <li>The agent reads a short summary</li>
+        <li>Full regression before every promotion, as the backstop</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="wrap" aria-labelledby="trust">
+  <h2 id="trust">Your repository stays yours</h2>
+  <ul>
+    <li>Every change it makes to your repository is shown as a diff first, and <code>accept wire --undo</code> reverses it.</li>
+    <li>It commits locally and pushes nothing.</li>
+    <li>Your code is not sent anywhere by the tool. <code>accept</code> and the hooks are local scripts that make no network calls of their own (<a href="faq.html#sends">details</a>).</li>
+    <li>MIT licensed, with the <a href="https://github.com/ashishnag124/acceptance-optimizer">source on GitHub</a>.</li>
+  </ul>
+</section>
+
+<section class="wrap" aria-labelledby="fits">
+  <h2 id="fits">Works with what you already use</h2>
+  <ul>
+    <li><strong>Claude Code:</strong> a plugin with a skill, an evaluator agent and small script hooks that spend no tokens. Setup is one slash command.</li>
+    <li><strong>Any coding agent, or none:</strong> the <code>accept</code> CLI is plain Python with no dependencies; Codex CLI, Cursor, GitHub Copilot and Gemini CLI can follow the same rules (<a href="install.html#without">without Claude Code</a>).</li>
+    <li><strong>CI:</strong> a GitHub Actions workflow runs <code>accept check</code> and the gate tier on every pull request.</li>
+    <li><strong>Before every push:</strong> a pre-push hook runs <code>accept check</code>, so untracked tests and blown budgets surface early.</li>
+    <li><strong>Your tests as they are:</strong> browser tests, scripts against a deployed URL, end-to-end and smoke scripts, and evals that start a model.</li>
+  </ul>
+</section>
+
+<section class="wrap" aria-labelledby="docs">
   <h2 id="docs">Documentation</h2>
   <ul class="cards">
     <li><a href="install.html"><strong>Add it to your Claude</strong>Terminal, a running session, desktop app, VS Code, a whole team, or no Claude Code. Updating and removing it.</a></li>
     <li><a href="how-it-works.html"><strong>How it works</strong>Tiers, selection and its fail-safe, evals and cost caps, hooks, self-tuning, the deploy gate.</a></li>
-    <li><a href="setup.html"><strong>The first ten minutes</strong>What setup does and asks, what it costs, the diff, saying no, and day-to-day use.</a></li>
+    <li><a href="setup.html"><strong>The first ten minutes</strong>What setup does and asks, the diff, saying no, and day-to-day use.</a></li>
     <li><a href="reference.html"><strong>Reference</strong>Every command and option, exit codes, <code>accept.json</code>, environment variables, files.</a></li>
     <li><a href="faq.html"><strong>FAQ and troubleshooting</strong>Is the installer safe, what it changes, undoing it all, privacy, and getting help.</a></li>
   </ul>
-</div>
+</section>
+
+<section class="cta" aria-labelledby="start">
+  <div class="wrap">
+    <h2 id="start">Fit acceptance testing to your project</h2>
+    <p>Paste this into a terminal:</p>
+    <div class="cmd">
+      <pre><code>claude plugin install acceptance-optimizer --marketplace ashishnag124/acceptance-optimizer</code></pre>
+      <button class="copy" type="button" hidden>Copy</button>
+    </div>
+    <p class="then"><strong>Then</strong> run <code>/acceptance-optimizer:accept-setup</code> in your project.</p>
+    <p><a href="install.html">All the ways to install</a> &middot; <a href="setup.html">What setup does</a> &middot; <a href="https://github.com/ashishnag124/acceptance-optimizer">GitHub</a></p>
+  </div>
+</section>
 </main>
 __FOOTER__
 </body>

@@ -182,9 +182,7 @@ def page_parts(name, preview):
     footer = ('<footer class="site-footer">\n  <div class="wrap">\n    <ul>\n' + links
               + f'\n      <li><a href="{REPO_URL}">Source on GitHub</a></li>\n'
               f'      <li><a href="{REPO_URL}/issues">Report a problem</a></li>\n    </ul>\n'
-              '    <p>acceptance-optimizer v__VERSION__, an early preview. MIT licence. Not made by Anthropic; '
-              'Claude Code\'s own plugin documentation is at '
-              '<a href="https://code.claude.com/docs/en/discover-plugins">code.claude.com</a>.</p>\n'
+              '    <p>acceptance-optimizer v__VERSION__. MIT licence.</p>\n'
               '  </div>\n</footer>')
     return {"__HEAD__": "\n".join(head), "__HEADER__": header, "__FOOTER__": footer}
 

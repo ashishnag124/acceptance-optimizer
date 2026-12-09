@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>How it works · acceptance-optimizer</title>
-<meta name="description" content="How acceptance-optimizer chooses which acceptance tests a change needs: tiers, path-based selection that fails safe, evals and cost caps, Claude Code hooks, self-tuning, deploy-path wiring and the deploy gate.">
+<title>How it works: only the tests a change needs, with a full run as the backstop · acceptance-optimizer</title>
+<meta name="description" content="How acceptance-optimizer cuts acceptance-test time and model spend without giving up coverage: tiers, path-based selection that fails safe, cost caps for evals, zero-token hooks, self-tuning, deploy-path wiring and the deploy gate.">
 <meta property="og:title" content="How acceptance-optimizer works">
 <meta property="og:description" content="Tiers, selection that fails safe, cost caps, hooks, self-tuning and the deploy gate: how acceptance-optimizer runs only the acceptance tests a change needs.">
 __HEAD__
@@ -13,7 +13,7 @@ __HEAD__
 __HEADER__
 <main id="main" class="wrap doc">
   <h1>How it works</h1>
-  <p class="lead">A script reads your project once, writes a plan (<code>accept.json</code>), and from then on runs only the acceptance tests a change needs. The model is used for judgement calls at setup and to read a short summary, nothing else.</p>
+  <p class="lead">A script reads your project once, writes a plan (<code>accept.json</code>), and from then on runs only the acceptance tests a change needs, with a full run before promotion as the backstop. Scripts do the mechanical work for free; the model is used for judgement calls at setup and to read a short summary.</p>
 
   <nav class="toc" aria-label="On this page">
     <ul>
