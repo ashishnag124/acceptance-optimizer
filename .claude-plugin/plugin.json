@@ -1,9 +1,9 @@
 {
-  "name": "acceptkit",
+  "name": "acceptance-optimizer",
   "version": "0.1.0",
   "description": "Acceptance testing fitted to the project: profiles the repo, selects tests from the diff, runs them in parallel within time and cost budgets, and reports time and tokens saved.",
   "author": {
-    "name": "acceptkit contributors"
+    "name": "acceptance-optimizer contributors"
   },
   "license": "MIT",
   "keywords": ["testing", "acceptance", "e2e", "ci", "tokens"]

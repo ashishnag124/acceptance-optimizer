@@ -1,4 +1,4 @@
-<!-- acceptkit: generic rules. After `accept plan`, replace this block with
+<!-- acceptance-optimizer: generic rules. After `accept plan`, replace this block with
      .accept/AGENTS.snippet.md, which names this project's gate commands. -->
 ## Acceptance testing (accept.json)
 - `accept` is `scripts/accept` in this repository unless it is on `PATH`.

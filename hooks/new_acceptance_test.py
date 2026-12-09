@@ -11,7 +11,7 @@ Blocks only when all of these hold:
     cmd_covers), the ones `accept check` uses.
 Anything else, including any internal error, exits 0 with no output.
 
-Set ACCEPTKIT_HOOKS=0 to turn the acceptkit hooks off.
+Set ACCEPT_OPTIMIZER_HOOKS=0 to turn the acceptance-optimizer hooks off.
 """
 import json
 import os
@@ -36,8 +36,8 @@ def load_accept(root):
     from importlib.machinery import SourceFileLoader
     from importlib.util import module_from_spec, spec_from_loader
     sys.dont_write_bytecode = True  # never write a __pycache__ into the plugin directory
-    loader = SourceFileLoader("acceptkit_cli", ACCEPT)
-    mod = module_from_spec(spec_from_loader("acceptkit_cli", loader))
+    loader = SourceFileLoader("accept_cli", ACCEPT)
+    mod = module_from_spec(spec_from_loader("accept_cli", loader))
     loader.exec_module(mod)
     mod.ROOT = Path(root)  # cmd_paths resolves bare tokens against the project root
     return mod
@@ -85,12 +85,12 @@ def decide(data):
         items = json.load(fh).get("items", [])
     if any(isinstance(i, dict) and accept.cmd_covers(str(i.get("cmd", "")), rel) for i in items):
         return None
-    return (f"acceptkit: {rel} is a new acceptance test that no item in accept.json runs. "
+    return (f"acceptance-optimizer: {rel} is a new acceptance test that no item in accept.json runs. "
             "Add an item first (id, cmd naming this file, tier, kind, paths), or write a unit test instead.")
 
 
 def main():
-    if os.environ.get("ACCEPTKIT_HOOKS", "1").lower() in ("0", "off", "false", "no"):
+    if os.environ.get("ACCEPT_OPTIMIZER_HOOKS", "1").lower() in ("0", "off", "false", "no"):
         return
     try:
         reason = decide(json.loads(sys.stdin.read() or "{}"))

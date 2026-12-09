@@ -1,12 +1,12 @@
 {
-  "name": "acceptkit",
-  "description": "Marketplace for the acceptkit plugin.",
+  "name": "acceptance-optimizer",
+  "description": "Marketplace for the acceptance-optimizer plugin.",
   "owner": {
-    "name": "acceptkit contributors"
+    "name": "acceptance-optimizer contributors"
   },
   "plugins": [
     {
-      "name": "acceptkit",
+      "name": "acceptance-optimizer",
       "source": "./",
       "description": "Acceptance testing fitted to the project: diff-based selection, budgets, and a savings report."
     }

@@ -1,6 +1,6 @@
-# Evaluating acceptkit: savings and score
+# Evaluating acceptance-optimizer: savings and score
 
-`accept eval` (script: `bin/accept-eval`) reports how much time and model spend acceptkit saves in this project, whether quality held, and a score out of 10. It reads `accept.json`, `.accept/history.jsonl`, `.accept/runs/<ts>/` and `.accept/profile.json`. It runs no tests and spends no model tokens.
+`accept eval` (script: `bin/accept-eval`) reports how much time and model spend acceptance-optimizer saves in this project, whether quality held, and a score out of 10. It reads `accept.json`, `.accept/history.jsonl`, `.accept/runs/<ts>/` and `.accept/profile.json`. It runs no tests and spends no model tokens.
 
 ```
 accept eval                   short report (under 40 lines)
@@ -16,7 +16,7 @@ The `acceptance-evaluator` subagent (`agents/acceptance-evaluator.md`) runs the 
 
 ## Terms
 
-- **Routine run**: a history row with `"tier": "changed"`. These are the runs acceptkit makes cheaper, and the only runs the savings compare.
+- **Routine run**: a history row with `"tier": "changed"`. These are the runs acceptance-optimizer makes cheaper, and the only runs the savings compare.
 - **Execution**: an item result with outcome `pass`, `fail` or `inconclusive`. `skipped` is not an execution.
 - **Baseline set**: every item in `accept.json` whose tier is not `scheduled`.
 - **Window**: the runs selected by `--since` (default: all). Savings, inconclusive rate, flaky items, budget overruns and escapes are counted in the window. Item medians, full-run recency and "never run" use the whole history.
@@ -26,7 +26,7 @@ The `acceptance-evaluator` subagent (`agents/acceptance-evaluator.md`) runs the 
 
 ### Baseline
 
-The practice acceptkit replaces is "run every acceptance item, one after another, on every change". The estimated baseline per run is
+The practice acceptance-optimizer replaces is "run every acceptance item, one after another, on every change". The estimated baseline per run is
 
     B = sum over the baseline set of median(s) of the item's last 20 executions
 
@@ -101,7 +101,7 @@ What the coding agent avoids reading because it reads `summary.md` instead of th
 - vs this run's logs: `log bytes of executed items - summary bytes`
 - vs every item's log: the above plus the median log size of baseline items that did not run
 
-Only runs with a summary size and a size for every executed item's log are counted. Both are upper bounds on what an agent would have read: without acceptkit an agent might have read only the tail of a log. This bucket is reported but not scored.
+Only runs with a summary size and a size for every executed item's log are counted. Both are upper bounds on what an agent would have read: without acceptance-optimizer an agent might have read only the tail of a log. This bucket is reported but not scored.
 
 ## Quality
 

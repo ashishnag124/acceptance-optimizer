@@ -1,6 +1,6 @@
 ---
 name: acceptance-evaluator
-description: Reports what acceptkit saves in time and tokens for this project, with a score out of 10 and the top fixes. Use when asked whether acceptance testing got faster or cheaper, whether quality held, or for an acceptance score. Read-only.
+description: Reports what acceptance-optimizer saves in time and tokens for this project, with a score out of 10 and the top fixes. Use when asked whether acceptance testing got faster or cheaper, whether quality held, or for an acceptance score. Read-only.
 tools: Bash, Read, Grep
 model: haiku
 maxTurns: 12

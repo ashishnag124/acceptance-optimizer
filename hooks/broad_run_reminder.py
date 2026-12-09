@@ -7,11 +7,11 @@ It never blocks. It adds one line of context for the agent when the command:
   - runs the whole Playwright suite (`playwright test` with no file, --grep
     or --last-failed/--only-changed filter);
   - runs the whole Cypress suite (`cypress run` without --spec);
-  - matches the regular expression in ACCEPTKIT_REMIND_RE, if set (for a
+  - matches the regular expression in ACCEPT_OPTIMIZER_REMIND_RE, if set (for a
     project's own raw e2e command, for example `npm run test:e2e`).
 Anything else, including any internal error, exits 0 with no output.
 
-Set ACCEPTKIT_HOOKS=0 to turn the acceptkit hooks off.
+Set ACCEPT_OPTIMIZER_HOOKS=0 to turn the acceptance-optimizer hooks off.
 """
 import json
 import os
@@ -105,20 +105,20 @@ def decide(data):
         if not toks:
             continue
         if full_tier(toks):
-            return ("acceptkit: `accept run --tier full` runs every item and is meant for promotion. "
+            return ("acceptance-optimizer: `accept run --tier full` runs every item and is meant for promotion. "
                     "For a change, `accept run` runs only what the diff needs.")
         if whole_playwright(toks) or whole_cypress(toks):
-            return ("acceptkit: this runs the whole browser suite outside accept.json. "
+            return ("acceptance-optimizer: this runs the whole browser suite outside accept.json. "
                     "`accept run` runs only the items the diff needs and records time and cost.")
-    pat = os.environ.get("ACCEPTKIT_REMIND_RE")
+    pat = os.environ.get("ACCEPT_OPTIMIZER_REMIND_RE")
     if pat and re.search(pat, cmd):
-        return ("acceptkit: this looks like the project's raw acceptance command. "
+        return ("acceptance-optimizer: this looks like the project's raw acceptance command. "
                 "`accept run` runs only the items the diff needs and records time and cost.")
     return None
 
 
 def main():
-    if os.environ.get("ACCEPTKIT_HOOKS", "1").lower() in ("0", "off", "false", "no"):
+    if os.environ.get("ACCEPT_OPTIMIZER_HOOKS", "1").lower() in ("0", "off", "false", "no"):
         return
     try:
         note = decide(json.loads(sys.stdin.read() or "{}"))

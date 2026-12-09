@@ -1,5 +1,5 @@
 {
-  "description": "acceptkit: stop new acceptance tests that accept.json does not track; remind on broad acceptance runs. Set ACCEPTKIT_HOOKS=0 to turn off.",
+  "description": "acceptance-optimizer: stop new acceptance tests that accept.json does not track; remind on broad acceptance runs. Set ACCEPT_OPTIMIZER_HOOKS=0 to turn off.",
   "hooks": {
     "PreToolUse": [
       {

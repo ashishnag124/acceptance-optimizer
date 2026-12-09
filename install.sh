@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install acceptkit into a repository, for use without the Claude Code plugin.
+# Install acceptance-optimizer into a repository, for use without the Claude Code plugin.
 #
 #   sh install.sh [options] [TARGET]      TARGET defaults to the current directory
 #
@@ -73,7 +73,7 @@ put "$SRC/bin/accept" "$TARGET/$BIN_DIR/accept" 755
 if [ -f "$SRC/bin/accept-eval" ]; then
   put "$SRC/bin/accept-eval" "$TARGET/$BIN_DIR/accept-eval" 755
 else
-  echo "missing    $BIN_DIR/accept-eval (not in this copy of acceptkit)"
+  echo "missing    $BIN_DIR/accept-eval (not in this copy of acceptance-optimizer)"
 fi
 
 if [ "$HOOK" -eq 1 ]; then

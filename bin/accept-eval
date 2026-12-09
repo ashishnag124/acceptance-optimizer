@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""accept-eval - what acceptkit saves, and whether quality held.
+"""accept-eval - what acceptance-optimizer saves, and whether quality held.
 
 Reads accept.json, .accept/history.jsonl, .accept/runs/<ts>/ and
 .accept/profile.json. Spends no model tokens. Definitions, the baseline

@@ -52,8 +52,8 @@ def event(tool, tool_input, cwd):
 def run(script, payload, env=None):
     data = payload if isinstance(payload, str) else json.dumps(payload)
     e = dict(os.environ)
-    e.pop("ACCEPTKIT_HOOKS", None)
-    e.pop("ACCEPTKIT_REMIND_RE", None)
+    e.pop("ACCEPT_OPTIMIZER_HOOKS", None)
+    e.pop("ACCEPT_OPTIMIZER_REMIND_RE", None)
     e.update(env or {})
     p = subprocess.run([sys.executable, str(script)], input=data, capture_output=True, text=True, env=e, timeout=10)
     return p.returncode, p.stdout, p.stderr
@@ -170,7 +170,7 @@ def test_fails_open_on_broken_manifest(tmp_path):
 def test_can_be_turned_off(tmp_path):
     tmp = project(tmp_path)
     ev = event("Write", {"file_path": str(tmp / "e2e/x.spec.ts"), "content": ""}, tmp)
-    assert run(NEW_TEST, ev, env={"ACCEPTKIT_HOOKS": "0"}) == (0, "", "")
+    assert run(NEW_TEST, ev, env={"ACCEPT_OPTIMIZER_HOOKS": "0"}) == (0, "", "")
 
 
 def test_agrees_with_accept_check(tmp_path):
@@ -248,14 +248,14 @@ def test_powershell_tool(tmp_path):
 
 def test_custom_pattern(tmp_path):
     tmp = project(tmp_path)
-    env = {"ACCEPTKIT_REMIND_RE": r"npm run test:e2e\b"}
+    env = {"ACCEPT_OPTIMIZER_REMIND_RE": r"npm run test:e2e\b"}
     assert context(bash(tmp, "npm run test:e2e", env=env)[1])
     assert bash(tmp, "npm run test:unit", env=env) == (0, "", "")
 
 
 def test_bad_custom_pattern_fails_open(tmp_path):
     tmp = project(tmp_path)
-    assert bash(tmp, "npm run e2e", env={"ACCEPTKIT_REMIND_RE": "("}) == (0, "", "")
+    assert bash(tmp, "npm run e2e", env={"ACCEPT_OPTIMIZER_REMIND_RE": "("}) == (0, "", "")
 
 
 @pytest.mark.parametrize("payload", ["", "garbage", json.dumps({"tool_name": "Bash", "tool_input": None})])

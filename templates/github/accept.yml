@@ -1,4 +1,4 @@
-# acceptkit workflow template. Copy to .github/workflows/accept.yml.
+# acceptance-optimizer workflow template. Copy to .github/workflows/accept.yml.
 # Assumes bin/accept and bin/accept-eval were copied to scripts/ (install.sh does this).
 #
 # No `paths:` filter on purpose. A required check whose workflow is skipped by a

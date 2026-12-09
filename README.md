@@ -1,4 +1,4 @@
-# acceptkit
+# acceptance-optimizer
 
 Acceptance testing fitted to your project, not a template you fill in.
 
@@ -8,7 +8,7 @@ Projects built with LLM coding agents tend to grow slow, expensive acceptance su
 
 ## Status
 
-Version 0.1. It has been exercised on demo repositories and a test suite only, not on a production project ([docs/demo-walkthrough.md](docs/demo-walkthrough.md) records one simulated end-to-end run). Detection is by pattern matching, so `scan` will miss unusual layouts; the review step exists for that. The path map has no measured miss rate: the full tier before promotion is the backstop, and any failure it catches that selection skipped should become a new path rule. The repository is not published yet; `OWNER/acceptkit` below is a placeholder to replace with the real `owner/repo` once it is.
+Version 0.1. It has been exercised on demo repositories and a test suite only, not on a production project ([docs/demo-walkthrough.md](docs/demo-walkthrough.md) records one simulated end-to-end run). Detection is by pattern matching, so `scan` will miss unusual layouts; the review step exists for that. The path map has no measured miss rate: the full tier before promotion is the backstop, and any failure it catches that selection skipped should become a new path rule. The repository is not published yet; `OWNER/acceptance-optimizer` below is a placeholder to replace with the real `owner/repo` once it is.
 
 ## What it reads from your project
 
@@ -32,20 +32,20 @@ Requires Python 3.9+ and git. No other dependencies.
 ### Claude Code plugin
 
 ```
-claude plugin marketplace add OWNER/acceptkit
-claude plugin install acceptkit@acceptkit
+claude plugin marketplace add OWNER/acceptance-optimizer
+claude plugin install acceptance-optimizer@acceptance-optimizer
 ```
 
-Inside a session the same commands are `/plugin marketplace add OWNER/acceptkit` and `/plugin install acceptkit@acceptkit`. To try it from a local clone without installing: `claude --plugin-dir /path/to/acceptkit`.
+Inside a session the same commands are `/plugin marketplace add OWNER/acceptance-optimizer` and `/plugin install acceptance-optimizer@acceptance-optimizer`. To try it from a local clone without installing: `claude --plugin-dir /path/to/acceptance-optimizer`.
 
 The plugin provides:
 
 - `accept` and `accept-eval` on the Bash tool's `PATH` (from `bin/`).
-- The `acceptance` skill (`/acceptkit:acceptance`), which drives setup and routine runs.
-- The `acceptance-evaluator` subagent (`acceptkit:acceptance-evaluator`), which runs the evaluation and returns a short report so the main conversation does not spend context on it.
+- The `acceptance` skill (`/acceptance-optimizer:acceptance`), which drives setup and routine runs.
+- The `acceptance-evaluator` subagent (`acceptance-optimizer:acceptance-evaluator`), which runs the evaluation and returns a short report so the main conversation does not spend context on it.
 - Two `PreToolUse` hooks, described under [Enforcement](#enforcement).
 
-Then ask Claude to set up acceptance testing for the project, or run `/acceptkit:acceptance`.
+Then ask Claude to set up acceptance testing for the project, or run `/acceptance-optimizer:acceptance`.
 
 claude.ai and Cowork do not install plugins that have a top-level `bin/` directory, so this plugin is for Claude Code only. `claude plugin validate .` passes with warnings (the `bin/` folder, no icon); `--strict` fails on them.
 
@@ -70,7 +70,7 @@ accept select    show which items the current change needs, and why
 accept run       gate, then smoke, then the selected items in parallel
 accept audit     time and cost per item, and what to demote, fix or delete
 accept check     for CI: fails on untracked acceptance tests and blown budgets
-accept eval      what acceptkit saved, and whether quality held, with a score out of 10
+accept eval      what acceptance-optimizer saved, and whether quality held, with a score out of 10
 ```
 
 `accept run` options: `--tier gate|smoke|changed|full|scheduled` (default `changed`), `--base <ref>`, `--items a,b`, `--rerun-failed` (items that did not pass last time), `--no-gate`, `--dry-run`, `--max-usd X` (launch no further evals once this run has recorded $X), `--tail N` (log lines shown per failed item, default 20). `accept select` takes `--base` and `--json`; `accept plan` takes `--force`.
@@ -104,16 +104,16 @@ Three layers, from earliest to hardest. Only CI can be made mandatory; the other
 
 | Layer | What it does | Bypass |
 |---|---|---|
-| Claude Code hooks (plugin) | Stops the agent creating an untracked acceptance test; reminds it when it starts a broad run | `ACCEPTKIT_HOOKS=0`, or disable the plugin |
+| Claude Code hooks (plugin) | Stops the agent creating an untracked acceptance test; reminds it when it starts a broad run | `ACCEPT_OPTIMIZER_HOOKS=0`, or disable the plugin |
 | git pre-push hook (`templates/pre-push`) | Runs `accept check` before a push | `git push --no-verify` |
 | CI (`templates/github/accept.yml`) | Runs `accept check` and the gate tier on every pull request; make `check` a required status check | None, once required |
 
 **Hooks.** Both are `PreToolUse` command hooks in `hooks/hooks.json`, stdlib Python, and do nothing in a project without `accept.json`.
 
 - On `Write`, when the target file does not exist yet, is an acceptance test, and no item's `cmd` in `accept.json` covers it or its directory (both decided by `bin/accept`'s own functions, the ones `accept check` uses), the hook denies the write with one line telling the agent to add the item first or write a unit test. It does not look at edits to existing files, unit tests or other files. Files created through Bash (`cat > file`) are not seen; `accept check` still catches them.
-- On `Bash` and `PowerShell`, it never blocks. It adds one line of context for the agent when the command is `accept run --tier full` (meant for promotion), `playwright test` with no file or filter, or `cypress run` without `--spec`. Set `ACCEPTKIT_REMIND_RE` to a regular expression to also match the project's own raw acceptance command, such as `npm run test:e2e`.
+- On `Bash` and `PowerShell`, it never blocks. It adds one line of context for the agent when the command is `accept run --tier full` (meant for promotion), `playwright test` with no file or filter, or `cypress run` without `--spec`. Set `ACCEPT_OPTIMIZER_REMIND_RE` to a regular expression to also match the project's own raw acceptance command, such as `npm run test:e2e`.
 
-Both hooks exit 0 with no output on any internal error, so a broken hook never stops a session. On the development machine the Bash hook took about 25 ms per call, and the Write hook about 35 ms, or 75 ms when the path may be a test (a test word in the file name, or a shell script under `e2e/`, `acceptance/` or `smoke/`) and it loads `bin/accept` to classify it. Set `ACCEPTKIT_HOOKS=0` in the environment Claude Code starts in to turn them off.
+Both hooks exit 0 with no output on any internal error, so a broken hook never stops a session. On the development machine the Bash hook took about 25 ms per call, and the Write hook about 35 ms, or 75 ms when the path may be a test (a test word in the file name, or a shell script under `e2e/`, `acceptance/` or `smoke/`) and it loads `bin/accept` to classify it. Set `ACCEPT_OPTIMIZER_HOOKS=0` in the environment Claude Code starts in to turn them off.
 
 **CI.** The workflow template has no `paths:` filter on purpose: a required check whose workflow is skipped by a path filter never reports and stays Pending, blocking the merge. The jobs stay cheap without one: `check` reads files and history, and `gate` runs only the gate tier. The template also has a scheduled job for `--tier scheduled`, a comment showing where `accept run --no-gate` goes after your deploy, and an optional job that runs `accept eval --min-score` and writes the report to the job summary. A fresh CI checkout has no run history, so budget checks and the evaluation only work in CI if you keep `.accept/history.jsonl` between runs.
 

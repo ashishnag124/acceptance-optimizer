@@ -1,4 +1,4 @@
-# Using acceptkit with other coding agents
+# Using acceptance-optimizer with other coding agents
 
 The portable parts work with any agent that can run a shell command:
 
