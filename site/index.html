@@ -30,11 +30,17 @@
   <p>Acceptance suites grow: browser tests, scripts against a deployed URL, evals that start a model session. Every small change then waits on all of it, and a coding agent runs the whole suite and reads every log after each edit. The time and the token bill grow with the suite, not with the change.</p>
 
   <h2 id="install">Install</h2>
-  <h3>Claude Code plugin</h3>
-  <p>Two commands, no git needed. The plugin is a checksum-pinned archive served from this site:</p>
+  <h3>Claude Code plugin, from GitHub</h3>
+  <p>The source is at <a href="https://github.com/ashishnag124/acceptance-optimizer">github.com/ashishnag124/acceptance-optimizer</a>, and the repository is its own plugin marketplace:</p>
+  <pre><code>claude plugin marketplace add ashishnag124/acceptance-optimizer
+claude plugin install acceptance-optimizer@acceptance-optimizer</code></pre>
+  <p>Inside a session, use <code>/plugin marketplace add ashishnag124/acceptance-optimizer</code> and <code>/plugin install acceptance-optimizer@acceptance-optimizer</code>.</p>
+
+  <h3>Claude Code plugin, without git</h3>
+  <p>The same plugin as a checksum-pinned archive served from this site:</p>
   <pre><code>claude plugin marketplace add __SITE_URL__/marketplace.json
 claude plugin install acceptance-optimizer@acceptance-optimizer</code></pre>
-  <p>Inside a session, use <code>/plugin marketplace add __SITE_URL__/marketplace.json</code> and <code>/plugin install acceptance-optimizer@acceptance-optimizer</code>. This installs the plugin only; the one-line installer below also puts the <code>accept</code> command on your PATH for use outside Claude Code.</p>
+  <p>Both of these install the plugin only; the one-line installer below also puts the <code>accept</code> command on your PATH for use outside Claude Code.</p>
 
   <h3>One-line installer: the CLI and the plugin, no git needed</h3>
   <p>macOS or Linux, no sudo:</p>
@@ -57,11 +63,6 @@ claude plugin install acceptance-optimizer@acceptance-optimizer</code></pre>
     <li>With Claude Code: open it in a project and run <code>/acceptance-optimizer:accept-setup</code>. If the project has acceptance tests and no plan, the first session says so once.</li>
     <li>Without Claude Code: <code>cd your-project &amp;&amp; accept scan &amp;&amp; accept plan</code>, then follow the review notes it prints.</li>
   </ul>
-
-  <h3>From GitHub</h3>
-  <p>The source repository is <a href="https://github.com/ashishnag124/acceptance-optimizer">ashishnag124/acceptance-optimizer</a>. The code is not published there yet; once it is, the repository works as its own plugin marketplace:</p>
-  <pre><code>claude plugin marketplace add ashishnag124/acceptance-optimizer
-claude plugin install acceptance-optimizer@acceptance-optimizer</code></pre>
 
   <h3>Install the plugin from the download</h3>
   <p>If you prefer not to pipe a script to bash, download and check the archive, then add the unpacked folder as a local marketplace (<a href="https://code.claude.com/docs/en/discover-plugins">Claude Code docs</a>):</p>
@@ -122,7 +123,7 @@ claude plugin install acceptance-optimizer@acceptance-optimizer</code></pre>
 </main>
 
 <footer>
-  <p>acceptance-optimizer v__VERSION__, early preview. Source: <a href="https://github.com/ashishnag124/acceptance-optimizer">github.com/ashishnag124/acceptance-optimizer</a> (not published yet). Plugin docs: <a href="https://code.claude.com/docs/en/plugins">Claude Code plugins</a>.</p>
+  <p>acceptance-optimizer v__VERSION__, early preview. Source: <a href="https://github.com/ashishnag124/acceptance-optimizer">github.com/ashishnag124/acceptance-optimizer</a>. Plugin docs: <a href="https://code.claude.com/docs/en/plugins">Claude Code plugins</a>.</p>
 </footer>
 
 <script>

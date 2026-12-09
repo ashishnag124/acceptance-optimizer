@@ -36,14 +36,15 @@ marked, in a live Claude Code session. None has been run on a real project yet.
     eval` and the evaluator agent run only when asked.
 - [x] **Bypass detection.** `accept gate` for deploy scripts: refuses without a passing run record for the checked-out
   tree.
-- [ ] **Distribution.** Built and tested locally (site, one-line installer into a throwaway home, plugin registration,
-  archives with checksums); not yet published to the site or GitHub, so the public install paths are unverified.
+- [x] **Distribution.** Published on GitHub (`ashishnag124/acceptance-optimizer`) and at
+  https://acceptance-optimizer.launchpa.dev. Verified from the published copies into a throwaway home: GitHub
+  marketplace install, hosted marketplace install, and the one-line installer. Not verified on macOS.
 
 ## Later
 
 - Run on a real project (Launchpad) and publish measured numbers
 - Escape cap that decays over time instead of only via `--since`
-- Publish to GitHub (`claude plugin marketplace add ashishnag124/acceptance-optimizer`) and the site; verify both install paths from the published copies
+- Verify the installer on macOS
 - Live-session verification of strict mode (`ACCEPT_OPTIMIZER_STRICT=1`); SessionStart, PostToolUse register and the Bash reminder were verified live in v0.3
 - A way to say "not wiring this project" that silences the daily `accept wire` suggestion
 
