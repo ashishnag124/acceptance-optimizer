@@ -58,12 +58,12 @@ pre code { background: none; padding: 0; overflow-wrap: normal; }
 .status p:last-child { margin-bottom: 0; }
 
 .install { position: relative; }
-.install pre { padding-right: 5.5rem; }
+.install pre { padding-right: 6rem; min-height: 3.9rem; display: flex; align-items: center; }
 .copy {
   position: absolute; top: .55rem; right: .55rem;
-  font: inherit; font-size: .85rem; font-weight: 600;
+  font: inherit; font-size: .9rem; font-weight: 600;
   color: var(--accent-fg); background: var(--accent);
-  border: 0; border-radius: 6px; padding: .35rem .75rem; cursor: pointer; min-height: 2rem;
+  border: 0; border-radius: 6px; padding: .35rem .9rem; cursor: pointer; min-height: 2.75rem; min-width: 2.75rem;
 }
 .copy:hover { filter: brightness(1.1); }
 

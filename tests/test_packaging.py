@@ -359,9 +359,10 @@ def test_html_is_self_contained(site):
     # Honest status: early preview, simulated demo only, MIT.
     assert "Early preview" in html and "simulated" in html and "MIT" in html
     assert "/acceptance-optimizer:accept-setup" in html and "accept scan" in html
-    # GitHub first for Claude Code users, then the one-line installer
-    gh = html.index("claude plugin marketplace add ashishnag124/acceptance-optimizer")
-    assert gh < html.index(f"curl -fsSL {SITE_URL}/install.sh | bash")
+    # the hosted marketplace (verified live) first, then the one-line installer, then GitHub
+    hosted = html.index(f"claude plugin marketplace add {SITE_URL}/marketplace.json")
+    curl = html.index(f"curl -fsSL {SITE_URL}/install.sh | bash")
+    assert hosted < curl < html.index("claude plugin marketplace add ashishnag124/acceptance-optimizer")
     assert "accept wire --undo" in html and "OWNER/" not in html
 
 

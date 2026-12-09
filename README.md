@@ -25,6 +25,8 @@ claude plugin install acceptance-optimizer@acceptance-optimizer
 
 Inside a session the same commands are `/plugin marketplace add ashishnag124/acceptance-optimizer` and `/plugin install acceptance-optimizer@acceptance-optimizer`. The repository is <https://github.com/ashishnag124/acceptance-optimizer>; the plugin sits at its root (`.claude-plugin/marketplace.json` lists it with `"source": "./"`). To try it from a clone without installing: `claude --plugin-dir /path/to/acceptance-optimizer`.
 
+Without GitHub, the same plugin is served from the project site as a checksum-pinned archive: `claude plugin marketplace add https://acceptance-optimizer.launchpa.dev/marketplace.json`, then the same install command.
+
 Then open Claude Code in a project and run `/acceptance-optimizer:accept-setup`, or just start a session: if the project has acceptance tests and no plan, the plugin says so once.
 
 ### One-line installer (CLI and plugin, no git needed)
