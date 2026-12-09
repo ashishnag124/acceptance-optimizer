@@ -182,7 +182,7 @@ def page_parts(name, preview):
     footer = ('<footer class="site-footer">\n  <div class="wrap">\n    <ul>\n' + links
               + f'\n      <li><a href="{REPO_URL}">Source on GitHub</a></li>\n'
               f'      <li><a href="{REPO_URL}/issues">Report a problem</a></li>\n    </ul>\n'
-              '    <p>acceptance-optimizer v__VERSION__. MIT licence.</p>\n'
+              '    <p>acceptance-optimizer v__VERSION__. MIT licence. An independent project, not affiliated with Anthropic.</p>\n'
               '  </div>\n</footer>')
     return {"__HEAD__": "\n".join(head), "__HEADER__": header, "__FOOTER__": footer}
 
