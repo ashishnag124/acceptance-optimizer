@@ -6,7 +6,8 @@ status `summary` (what is wrong) plus a short instruction that names the fix onc
   - unplanned: acceptance tests but no accept.json -> mention /acceptance-optimizer:accept-setup once;
   - draft:     a plan still marked draft            -> name the command that finishes it;
   - stale:     untracked tests, no recent full run or an open escape -> name the fixing command(s);
-  - ok, but `wired` is false                         -> suggest `accept wire` once.
+  - ok, but `wired` is false                         -> suggest `accept wire` once (not if `wire_declined`);
+  - `eval_notice` set (score drop, unresolved escape, an action worth +1) -> its line and command, once.
 Silent for `none`, for `ok` otherwise, and for anything it cannot read. The same state and summary are
 shown at most once per project per day (a stamp in .accept/ if that directory exists, otherwise in the
 plugin data or user cache directory; .accept/ is never created here).
@@ -49,7 +50,7 @@ def instruction(st):
             fix = (f"accept register {_quote(untracked)}" if untracked else
                    "accept learn" if st.get("open_escapes") else "accept run --tier full")
         return f"Fix: `{fix}`; mention this once and do not run it unasked."
-    if state == "ok" and st.get("wired") is False:
+    if state == "ok" and st.get("wired") is False and not st.get("wire_declined"):
         return ("Suggest `accept wire` once, in one sentence, so the deploy script and CI call `accept run`; "
                 "do not run it unasked.")
     return None
@@ -70,17 +71,21 @@ def decide(data):
         return None
     # summary: what is wrong, without the fix (the instruction below names it); message: older `accept status`
     message = " ".join(str(st.get("summary") or st.get("message") or "").split())
-    if not message and st.get("state") == "ok" and st.get("wired") is False:
+    if not message and st.get("state") == "ok" and st.get("wired") is False and not st.get("wire_declined"):
         message = "accept.json is in use, but no deploy script or CI file calls `accept run`."
-    if not message:
+    todo = instruction(st) if message else None
+    en = st.get("eval_notice") if isinstance(st.get("eval_notice"), dict) else None
+    ev = None
+    if en and en.get("summary") and en.get("fix"):
+        ev = f"accept eval: {' '.join(str(en['summary']).split())} Fix: `{en['fix']}`"
+    if not todo and not ev:
         return None
-    todo = instruction(st)
+    if not lib.once_today(project, f"session|{st.get('state')}|{message if todo else ''}|{ev or ''}"):
+        return None
     if not todo:
-        return None
-    if not lib.once_today(project, f"session|{st.get('state')}|{message}"):
-        return None
+        return f"acceptance-optimizer: {ev}; mention this once and do not run it unasked."
     head = message if message.lower().startswith("acceptance-optimizer") else f"acceptance-optimizer: {message}"
-    return f"{head}\n{todo}"
+    return f"{head}{' Also ' + ev + '.' if ev else ''}\n{todo}"
 
 
 def main():

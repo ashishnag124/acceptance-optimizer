@@ -749,7 +749,8 @@ def status(repo):
     assert out.returncode == 0, out.stderr
     res = json.loads(out.stdout)
     assert set(res) == {"state", "acceptance_files", "untracked", "runs_since_full", "days_since_full",
-                        "open_escapes", "wired", "summary", "fix", "message"}
+                        "open_escapes", "wired", "wire_declined", "local_history", "eval_notice", "summary", "fix",
+                        "message"}
     assert res["message"] == (f"{res['summary']} Run: {res['fix']}" if res["fix"] else res["summary"])
     return res
 
@@ -1137,7 +1138,8 @@ def test_gate(repo):
     repo.write(".gitignore", ".accept/\n")
     repo.commit("init")
     out = repo.accept("gate")
-    assert out.returncode == 1 and out.stdout.strip() == "accept gate: no changed-or-better run for this tree. Run: accept run"
+    assert out.returncode == 1 and out.stdout.strip() == \
+        "accept gate: no run recorded in this checkout (.accept/ is local to each clone). Run: accept run"
     assert repo.accept("run", "--tier", "gate").returncode == 0
     assert repo.accept("gate").returncode == 1        # a gate run is not enough for the default tier
     assert repo.accept("gate", "--tier", "gate").returncode == 0
@@ -1200,3 +1202,133 @@ def test_gate_with_run_history_committed(repo):
     assert repo.accept("run").returncode == 0
     repo.commit("tested, history included")   # commits .accept/ as well
     assert repo.accept("gate").returncode == 0
+
+
+# ---------------------------------------------------------------- fresh clones
+
+@pytest.mark.parametrize("how", ["wired", "declined", "neither"])
+def test_status_fresh_clone_of_an_adopted_project(repo, how):
+    """.accept/ is gitignored, so a teammate's clone has no history. Adopted (wired or declined): ok and silent."""
+    repo.write("tests/e2e/login_e2e.sh", "curl -sf $BASE_URL\n")
+    repo.manifest([item("login", "bash tests/e2e/login_e2e.sh", paths=["src/**"])],
+                  **({"wire": "declined"} if how == "declined" else {}))
+    if how == "wired":
+        repo.write("deploy.sh", "#!/bin/sh\nscripts/accept run\nrsync -a dist/ host:\n")
+    repo.commit("init")
+    got = status(repo)
+    assert got["local_history"] is False and got["wire_declined"] is (how == "declined")
+    if how == "neither":
+        assert got["state"] == "stale" and got["fix"] == "accept run --tier full"
+        return
+    assert got["state"] == "ok" and got["message"] == "" and plain_status(repo) == ""
+    # once this checkout has history, staleness applies again
+    add_rows(repo, row(stamp(), "changed"))
+    got = status(repo)
+    assert got["local_history"] is True and got["state"] == "stale" and got["summary"] == "No full run recorded yet."
+
+
+# ---------------------------------------------------------------- evaluator notice
+
+HEAD = {"score": 8.0, "provisional": False, "top_action": None, "top_gain": None, "unresolved_escapes": []}
+
+
+def test_decide_notice_score_drop_ratchet_and_recovery(mod):
+    st = {}
+    n, st = mod.decide_notice(dict(HEAD, score=8.0), st)
+    assert n is None and st["ref_score"] == 8.0
+    n, st = mod.decide_notice(dict(HEAD, score=8.6), st)            # improvements raise the reference
+    assert n is None and st["ref_score"] == 8.6
+    n, st = mod.decide_notice(dict(HEAD, score=7.7), st)            # 0.9 below: not worth a line
+    assert n is None
+    n, st = mod.decide_notice(dict(HEAD, score=7.5, provisional=True), st)   # provisional scores never count
+    assert n is None and st["ref_score"] == 8.6
+    n, st = mod.decide_notice(dict(HEAD, score=7.6), st)
+    assert n["reason"] == "score_drop" and n["fix"] == "accept eval" and "8.6 to 7.6" in n["summary"]
+    key = n["key"]
+    n, st = mod.decide_notice(dict(HEAD, score=7.0), st)            # still down: same notice, same key
+    assert n["key"] == key and "8.6 to 7.0" in n["summary"]
+    n, st = mod.decide_notice(dict(HEAD, score=7.7), st)            # recovered to within 1.0
+    assert n is None and st["drop"] is None
+
+
+def test_decide_notice_escape_first_then_action(mod):
+    act = "set budget_s on 2 item(s) (`accept tune --apply` sets them from run history): a, b"
+    n, _ = mod.decide_notice(dict(HEAD, top_action=act, top_gain=0.9), {})
+    assert n is None
+    n, _ = mod.decide_notice(dict(HEAD, top_action=act, top_gain=1.2), {})
+    assert n["reason"] == "action" and n["fix"] == "accept tune --apply" and "+1.2" in n["summary"]
+    n, _ = mod.decide_notice(dict(HEAD, top_action="x: never produced a verdict. Open its last log", top_gain=1.5), {})
+    assert n["fix"] == "accept eval"
+    esc = [{"id": "api", "learned": False}]
+    n, _ = mod.decide_notice(dict(HEAD, score=4.0, unresolved_escapes=esc, top_action=act, top_gain=3.0), {"ref_score": 8.0})
+    assert n["reason"] == "escape" and n["fix"] == "accept learn" and "api" in n["summary"]
+    n, _ = mod.decide_notice(dict(HEAD, unresolved_escapes=[{"id": "api", "learned": True}]), {})
+    assert n["fix"] == "accept run --tier full"
+
+
+def notice_repo(repo, **settings):
+    """c is mapped to src/a/**; routine runs change src/b only, so selection skips c; then c fails in a full run."""
+    repo.manifest([item("g", "true", tier="gate"), item("c", "test ! -e fail.flag", paths=["src/a/**"]),
+                   item("d", "true", paths=["src/b/**"])], **settings)
+    repo.write("src/a/x.py")
+    repo.write("src/b/y.py")
+    repo.write(".gitignore", ".accept/\n")
+    repo.commit("init")
+    assert repo.accept("run", "--tier", "full").returncode == 0
+    for n in range(2):
+        repo.write("src/b/y.py", f"{n}\n")
+        repo.commit(f"b{n}")
+        assert repo.accept("run", "--base", "HEAD~1").returncode == 0
+    repo.write("fail.flag")
+
+
+def test_run_prints_the_eval_notice_once_and_status_shows_it(repo):
+    notice_repo(repo)
+    last = json.loads((repo.path / ".accept" / "eval-last.json").read_text())
+    assert last["current"]["score"] is not None and last["notice"] is None and last["previous"]
+    assert last["current"]["ms"] < 2000
+    out = repo.accept("run", "--tier", "full")
+    assert out.returncode == 1
+    lines = out.stdout.splitlines()
+    assert lines[-1] == ("accept eval: unresolved escape (c failed in a full run after selection skipped it; "
+                         "score capped at 4). Run: accept run --tier full")
+    assert sum(l.startswith("accept eval:") for l in lines) == 1
+    got = status(repo)
+    assert got["eval_notice"]["reason"] == "escape" and got["state"] == "ok"   # the rule was learned automatically
+    assert plain_status(repo).splitlines() == [lines[-1]]
+    out = repo.accept("run", "--tier", "full")                     # still failing: not news, no second line
+    assert not any(l.startswith("accept eval:") for l in out.stdout.splitlines())
+    (repo.path / "fail.flag").unlink()
+    out = repo.accept("run", "--tier", "full")
+    assert out.returncode == 0 and not any(l.startswith("accept eval:") for l in out.stdout.splitlines())
+    assert status(repo)["eval_notice"] is None and plain_status(repo) == ""
+
+
+def test_eval_notice_can_be_turned_off(repo):
+    notice_repo(repo, eval_notice=False)
+    out = repo.accept("run", "--tier", "full")
+    assert not any(l.startswith("accept eval:") for l in out.stdout.splitlines())
+    assert not (repo.path / ".accept" / "eval-last.json").exists()
+    assert status(repo)["eval_notice"] is None
+
+
+def test_eval_notice_never_breaks_a_run(repo, tmp_path):
+    """A missing or broken accept-eval, or history too large to evaluate quickly: the run is unaffected."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    shutil.copy(ACCEPT, bindir / "accept")
+    (bindir / "accept-eval").write_text("raise RuntimeError('boom')\n")
+    repo.manifest([item("g", "true", tier="gate")])
+    repo.commit("init")
+    out = subprocess.run([sys.executable, str(bindir / "accept"), "run", "--tier", "full"], cwd=repo.path, env=repo.env,
+                         capture_output=True, text=True)
+    assert out.returncode == 0 and "accept eval" not in out.stdout and out.stderr == ""
+    last = json.loads((repo.path / ".accept" / "eval-last.json").read_text())
+    assert "boom" in last["skipped"]["why"]
+    (bindir / "accept-eval").unlink()
+    assert subprocess.run([sys.executable, str(bindir / "accept"), "run", "--tier", "full"], cwd=repo.path,
+                          env=repo.env, capture_output=True, text=True).returncode == 0
+    with open(repo.path / ".accept" / "history.jsonl", "a") as fh:
+        fh.write(" " * 2_100_000 + "\n")
+    assert repo.accept("run", "--tier", "full").returncode == 0
+    assert "history over" in json.loads((repo.path / ".accept" / "eval-last.json").read_text())["skipped"]["why"]

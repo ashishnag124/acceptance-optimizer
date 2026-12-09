@@ -138,6 +138,8 @@ All sub-scores are clamped to 0..10. The total is the weighted mean over the sub
 
 If any of time, cost, quality or reliability is "insufficient data", the score is printed as **provisional** with the reasons. With no history at all there is no score.
 
+With no run history at all (a fresh clone or CI checkout: `.accept/` is local), `accept eval` prints one line saying so and exits 0; `--json` still prints the full, empty result.
+
 `--min-score N` exits 1 when a final score is below N, or when there is no score (a gate with no history to read is misconfigured, for example CI that does not keep `.accept/history.jsonl`). A provisional score below N prints a note to stderr and exits 0, because it rests on too little data to fail a build; with `--strict` it exits 1 as well.
 
 Cost is scored on dollars (measured), not on agent-context tokens (estimated).
@@ -145,6 +147,20 @@ Cost is scored on dollars (measured), not on agent-context tokens (estimated).
 ### Actions
 
 The script builds candidate actions from its findings (escapes, missing full runs, no-verdict and flaky items, high inconclusive rate, evals in gate/smoke, budget overruns, untracked files, missing budgets, the draft flag, the routine eval that costs most). For each it recomputes the score with that finding removed and prints the difference as the expected gain. For an unresolved escape the action is `accept learn` then `accept run --tier full` (or only the full run, when the rule is already learned), and its gain is the cap lifting. The eval action rests on an assumption, which its text states: narrower paths make it run half as often. Budget actions point to `accept tune --apply`. Actions with no score effect (an item never run) and "collect more runs" follow the ones that raise the score. The top three are printed.
+
+### The notice after each run
+
+`accept run` evaluates the history in-process after it records a run (no model, no subprocess) and keeps a headline in `.accept/eval-last.json`: `current` (`score`, `provisional`, `top_action`, `top_gain`, `unresolved_escapes`, `ms`, `ts`), `previous` (the headline before it), `ref_score`, `drop` and `notice`. It is skipped, with the reason under `skipped`, when `history.jsonl` is over 2 MB or the evaluation takes longer than 1 s; a failure in it never affects the run.
+
+`notice` is set, in this order of priority, when:
+
+| reason | condition | fix |
+|---|---|---|
+| `escape` | an escape is unresolved (as in Quality signals above) | `accept learn`; `accept run --tier full` if the rule is already learned |
+| `score_drop` | the final score is 1.0 or more below `ref_score` | `accept eval` |
+| `action` | the top action's gain is 1.0 or more | the backticked `accept ...` command in the action, else `accept eval` |
+
+`ref_score` starts at the first final score, rises whenever the final score rises, and is set to the dropped score when a drop notice is raised; the notice stays until the score recovers to within 1.0 of the score it fell from. Provisional scores never move `ref_score` and never raise a drop notice. `accept run` prints the notice line only when its key (reason plus the items, the action or the score it fell from) changes; `accept status` and the SessionStart hook show it while it holds (the hook at most once a day). `settings.eval_notice: false` turns all of it off.
 
 ## Worked example
 

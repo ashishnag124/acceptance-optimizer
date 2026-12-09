@@ -259,3 +259,37 @@ def test_in_repo_copy_without_templates_says_so(proj, tmp_path):
     r = json.loads(p.stdout)
     assert any("no templates next to this accept-wire" in n for n in r["notes"])
     assert not {".git/hooks/pre-push", ".github/workflows/accept.yml"} & {i["file"] for i in r["install"]}
+
+
+def test_decline_records_in_manifest_and_silences_status(proj):
+    accept = WIRE.parent / "accept"
+    def st():
+        return json.loads(subprocess.run([sys.executable, str(accept), "status", "--json"], cwd=proj.path, env=proj.env,
+                                         capture_output=True, text=True).stdout)
+    before = snapshot(proj)
+    assert st()["wired"] is False and st()["wire_declined"] is False
+    p = wire(proj, "--decline")
+    assert p.returncode == 0 and "declined" in p.stdout and "--undecline" in p.stdout
+    m = json.loads((proj.path / "accept.json").read_text())
+    assert m["settings"]["wire"] == "declined" and [i["id"] for i in m["items"]] == [i["id"] for i in ITEMS]
+    after = snapshot(proj)
+    # nothing in the deploy path; .accept/ (local run state) is ignored, as --apply would
+    assert {k for k in after if after[k] != before.get(k)} == {"accept.json", ".gitignore"}
+    assert after[".gitignore"] == b".accept/\n" and not (proj.path / ".accept").exists()
+    got = st()
+    assert got["wired"] is False and got["wire_declined"] is True
+    assert wire(proj, "--decline").stdout.startswith("accept wire: already declined")
+    assert "settings.wire" in " ".join(plan(proj)["notes"])          # a later dry run says so
+    p = wire(proj, "--undecline", "--json")
+    assert p.returncode == 0 and json.loads(p.stdout)["changed"] is True
+    assert "wire" not in json.loads((proj.path / "accept.json").read_text())["settings"]
+    assert st()["wire_declined"] is False
+    assert wire(proj, "--undecline").stdout.strip() == "accept wire: nothing to undecline."
+
+
+def test_decline_needs_a_manifest_and_excludes_apply(repo):
+    repo.commit()
+    assert wire(repo, "--decline").returncode == 2
+    repo.manifest(ITEMS)
+    p = wire(repo, "--decline", "--apply")
+    assert p.returncode == 2 and "not allowed with" in p.stderr

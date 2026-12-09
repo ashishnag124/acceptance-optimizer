@@ -24,7 +24,8 @@ No `accept.json`, or it is still `"draft": true`: follow the `accept-setup` skil
 - After a fix: `accept run --rerun-failed`.
 - Before a promotion: `accept run --tier full`. Failures it catches that selection skipped become path rules automatically (`accept learn` runs after every full run; run it by hand only if told to).
 - `INCONCLUSIVE` means no verdict (usage limit, turn cap, eval timeout). It is not evidence about the product. Say so; do not retry in a loop.
-- `accept status` prints one line when something needs attention (untracked tests, no recent full run, an unresolved escape) and nothing otherwise.
+- `accept status` prints one line when something needs attention (untracked tests, no recent full run, an unresolved escape) and nothing otherwise. A second line starting `accept eval:` is the evaluator notice (score dropped, an unresolved escape, or one change worth +1); it names one command. Mention it; do not run it unasked. A fresh clone with no local history is silent: that is expected, not a lapse.
+- If the user does not want the deploy path wired, `accept wire --decline` records that in `accept.json` and stops the suggestion.
 
 ## Keeping the plan current (no hand-editing)
 
@@ -35,7 +36,7 @@ No `accept.json`, or it is still `"draft": true`: follow the `accept-setup` skil
 
 ## Evaluate
 
-After setup, then monthly: delegate to the `acceptance-evaluator` subagent if it is available; otherwise run `accept eval` yourself (no model tokens). Report time saved against running everything, test-run tokens and agent-context tokens saved (separately), and the score out of 10 with its weakest part. Do not open run logs to explain the score; `accept eval --json` has the detail. `accept eval --min-score N` exits 1 when a final score is below N or there is no score; a provisional score fails only with `--strict`.
+When `accept run` or `accept status` prints an `accept eval:` line, and otherwise monthly: delegate to the `acceptance-evaluator` subagent if it is available; otherwise run `accept eval` yourself (no model tokens). Report time saved against running everything, test-run tokens and agent-context tokens saved (separately), and the score out of 10 with its weakest part. Do not open run logs to explain the score; `accept eval --json` has the detail. `accept eval --min-score N` exits 1 when a final score is below N or there is no score; a provisional score fails only with `--strict`.
 
 ## Outcomes and exit codes
 

@@ -135,8 +135,17 @@ def deny_reason(data):
         items = json.load(fh).get("items", [])
     if any(isinstance(i, dict) and accept.cmd_covers(str(i.get("cmd", "")), rel) for i in items):
         return None
-    return (f"acceptance-optimizer: {rel} is a new acceptance test that no item in accept.json runs. "
-            "Add an item first (id, cmd naming this file, tier, kind, paths), or write a unit test instead.")
+    kind = "eval" if accept.starts_model(body) else "scripted"
+    try:
+        cmd = accept.sibling_cmd(rel, kind, [i for i in items if isinstance(i, dict) and isinstance(i.get("cmd"), str)])
+    except Exception:
+        cmd = None
+    iid = re.sub(r"[^A-Za-z0-9_-]", "_", os.path.basename(rel).split(".")[0]) or "new_item"
+    item = json.dumps({"id": iid, "cmd": cmd or f"<the command that runs {rel}>", "tier": "change", "kind": kind,
+                       "paths": ["<source globs it exercises>"]})
+    return (f"acceptance-optimizer (strict mode): blocked; {rel} was NOT created. It is a new acceptance test that no "
+            f"item in accept.json runs. Add this item to the \"items\" list in accept.json first, filling in the "
+            f"placeholders: {item} Then repeat the same Write unchanged. Or write a unit test instead.")
 
 
 def main():

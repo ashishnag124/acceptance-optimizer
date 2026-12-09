@@ -802,3 +802,34 @@ def test_hooks_leave_no_bytecode_in_plugin(tmp_path):
     run(REMINDER, event("Bash", {"command": "npm test"}, tmp))
     run(NEW_TEST, event("Write", {"file_path": str(tmp / "a.ts")}, tmp))
     assert not (HOOKS / "__pycache__").exists()
+
+
+def test_session_start_silent_when_wiring_declined(tmp_path):
+    tmp = project(tmp_path)
+    assert session(tmp, stub(tmp_path, status("ok", "", wired=False, wire_declined=True))) == (0, "", "")
+
+
+def test_session_start_shows_the_eval_notice(tmp_path):
+    tmp = project(tmp_path)
+    n = {"reason": "score_drop", "summary": "evaluator score fell from 8.2 to 6.9.", "fix": "accept eval"}
+    note = context(session(tmp, stub(tmp_path, status("ok", "", wired=True, eval_notice=n)))[1], "SessionStart")
+    assert note.startswith("acceptance-optimizer: accept eval: evaluator score fell from 8.2 to 6.9.")
+    assert "`accept eval`" in note and "unasked" in note and note.count("\n") == 0
+    # alongside another note: both, the eval line last
+    tmp2 = project(tmp_path / "two")
+    note = context(session(tmp2, stub(tmp_path / "two", status("ok", "", wired=False, eval_notice=n)))[1], "SessionStart")
+    assert "accept wire" in note and "Also accept eval: evaluator score fell" in note.splitlines()[0]
+    assert session(tmp2, stub(tmp_path / "two", status("ok", "", wired=False, eval_notice=n))) == (0, "", "")  # once a day
+
+
+def test_strict_deny_reason_is_actionable(tmp_path):
+    """Live run (Haiku): after the old reason the model chmod-ed the file it believed was written. The reason now
+    says the file was not created, gives the item to add (cmd modelled on a sibling item) and says to retry."""
+    tmp = project(tmp_path)
+    (tmp / "e2e").mkdir()
+    (tmp / "e2e" / "login.spec.ts").write_text("import { test } from '@playwright/test'\n")
+    reason = denied(write(tmp, "e2e/checkout.spec.ts", "import { test } from '@playwright/test'")[1])
+    assert "NOT created" in reason and "repeat the same Write" in reason
+    item = json.loads(reason[reason.index("{"):reason.rindex("}") + 1])
+    assert item["id"] == "checkout" and item["cmd"] == "npx playwright test e2e/checkout.spec.ts"
+    assert item["tier"] == "change" and item["kind"] == "scripted"

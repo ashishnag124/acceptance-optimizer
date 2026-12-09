@@ -4,6 +4,9 @@
   accept wire              dry run: the diff of every proposed edit, what would be installed, what to review
   accept wire --apply      make the edits and installs; originals and a record go to .accept/wire.json
   accept wire --undo       restore from the record (refuses files changed since), remove what it installed
+  accept wire --decline    record "not wiring this project" in accept.json (settings.wire); status stops asking;
+                           also adds .accept/ to .gitignore if git does not ignore it
+  accept wire --undecline  remove that record
 
 Options: --json  --root DIR  --force (edit files with uncommitted changes; undo over later changes)
          --gate (also put `accept gate` before deploy steps that run no acceptance tests)
@@ -689,6 +692,11 @@ def do_plan(args, pr, apply):
                      if ours.get(f) != sha((pr.root / f).read_bytes()))
     if any(e["file"].startswith(".github/workflows/") for e in plan):
         notes.append("selection in CI needs history: give actions/checkout `fetch-depth: 0`")
+    try:
+        if json.loads((pr.root / "accept.json").read_text()).get("settings", {}).get("wire") == "declined":
+            notes.append("accept.json records that wiring was declined (settings.wire); `accept wire --undecline` clears it")
+    except (OSError, ValueError, AttributeError):
+        pass
     if gates and not args.gate:
         notes.append(f"{len(gates)} deploy step(s) run no acceptance tests; --gate puts `accept gate` before them "
                      "(it needs a passing local run for HEAD, so not for deploys that run only in CI)")
@@ -818,11 +826,62 @@ def do_undo(args, root):
     return 1 if res["refused"] else 0
 
 
+def do_decline(args, root, decline):
+    """Record (or remove) settings.wire = "declined" in the committed accept.json, so the choice holds for
+    teammates and fresh clones. Touches nothing else."""
+    mf = root / "accept.json"
+    if not mf.exists():
+        die("no accept.json. Run `accept scan` and `accept plan` first.")
+    try:
+        m = json.loads(mf.read_text())
+    except ValueError:
+        die("accept.json is not valid JSON")
+    if not isinstance(m, dict):
+        die("accept.json: expected an object")
+    s = m.get("settings")
+    if not isinstance(s, dict):
+        s = m["settings"] = {}
+    was = s.get("wire") == "declined"
+    if decline:
+        s["wire"] = "declined"
+    else:
+        s.pop("wire", None)
+    changed = was != decline
+    if changed:
+        tmp = mf.with_name(f".accept.json.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(m, indent=2) + "\n")
+        os.replace(tmp, mf)
+    ignored = False
+    if decline:  # run history is local state either way; keep it out of commits as --apply would
+        gi_edit, gi_inst = gitignore_change(root)
+        if gi_edit:
+            (root / ".gitignore").write_text(gi_edit["new"])
+        elif gi_inst:
+            (root / gi_inst[0]).write_bytes(gi_inst[1])
+        ignored = bool(gi_edit or gi_inst)
+    wired = (root / RECORD).exists()
+    if args.json:
+        print(json.dumps({"mode": "decline" if decline else "undecline", "changed": changed, "wire_declined": decline,
+                          "wired": wired, "gitignore": ignored}))
+    elif decline:
+        print(("accept wire: declined; recorded in accept.json (settings.wire), commit it so it holds for everyone. "
+               if changed else "accept wire: already declined. ")
+              + "accept status no longer suggests wiring. Undo: accept wire --undecline"
+              + ("\n  edit    .gitignore  ignore .accept/ (run logs and history stay local)" if ignored else "")
+              + ("\nnote: this checkout is wired (.accept/wire.json); `accept wire --undo` reverts that." if wired else ""))
+    else:
+        print("accept wire: decline removed from accept.json; accept status suggests wiring again while unwired."
+              if changed else "accept wire: nothing to undecline.")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(prog="accept wire", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--apply", action="store_true", help="make the edits and installs")
     g.add_argument("--undo", action="store_true", help="restore what --apply changed")
+    g.add_argument("--decline", action="store_true", help='record "not wiring this project" in accept.json; status stops asking')
+    g.add_argument("--undecline", action="store_true", help="remove that record")
     ap.add_argument("--json", action="store_true", help="machine-readable plan or result")
     ap.add_argument("--root", help="project directory (default: git top level of the current directory)")
     ap.add_argument("--force", action="store_true", help="edit files with uncommitted changes; undo over later changes")
@@ -836,6 +895,8 @@ def main():
     root = Path(top.strip()) if top else start
     if args.undo:
         sys.exit(do_undo(args, root))
+    if args.decline or args.undecline:
+        sys.exit(do_decline(args, root, args.decline))
     sys.exit(do_plan(args, Project(root, args.accept), args.apply))
 
 

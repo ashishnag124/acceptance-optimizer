@@ -1264,6 +1264,9 @@ def cmd_run(args):
     with open(STATE / "history.jsonl", "a") as fh:
         fh.write(json.dumps(record) + "\n")
     print(summary, end="")
+    line = update_eval_notice(m, rundir.name)
+    if line:
+        print(line)
     outcomes = {r["outcome"] for r in results}
     # 1: something failed. 3: no failure, but something gave no verdict or was not run (usage limit, --max-usd).
     sys.exit(1 if "fail" in outcomes else 3 if outcomes & {"inconclusive", "skipped"} else 0)
@@ -1519,6 +1522,138 @@ def cmd_learn(args):
         apply_learned(rules)
 
 
+# ---------------------------------------------------------------- evaluator notice
+
+EVAL_LAST = "eval-last.json"   # under .accept/: the evaluator's headline after each run, and the notice state
+EVAL_MAX_BYTES = 2_000_000     # history larger than this: skip the after-run evaluation (accept eval still works)
+EVAL_TIMEOUT_S = 1.0           # abandon the after-run evaluation if it takes longer than this
+NOTICE_DROP = 1.0              # final-score drop that is worth a line
+NOTICE_GAIN = 1.0              # top-action gain that is worth a line
+BACKTICK_RE = re.compile(r"`([^`]+)`")
+
+
+def eval_headline():
+    """(headline, None) from bin/accept-eval's evaluate(), loaded in-process (no model, no subprocess), or
+    (None, why it was skipped). Runs in a daemon thread and is abandoned after EVAL_TIMEOUT_S."""
+    exe = Path(os.path.realpath(__file__)).parent / "accept-eval"
+    hf = STATE / "history.jsonl"
+    if not exe.is_file():
+        return None, "accept-eval not found next to accept"
+    if hf.exists() and hf.stat().st_size > EVAL_MAX_BYTES:
+        return None, f"history over {EVAL_MAX_BYTES // 1_000_000} MB"
+    box, t0 = {}, time.time()
+
+    def work():
+        try:
+            import importlib.machinery, importlib.util
+            sys.dont_write_bytecode = True  # never leave a __pycache__ next to the CLI
+            loader = importlib.machinery.SourceFileLoader("accept_eval_inproc", str(exe))
+            mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+            loader.exec_module(mod)
+            box["res"] = mod.evaluate(ROOT)
+        except BaseException as e:  # noqa: B036 - a broken evaluator must not break the run
+            box["err"] = f"{type(e).__name__}: {e}"[:120]
+    th = threading.Thread(target=work, daemon=True)
+    th.start()
+    th.join(EVAL_TIMEOUT_S)
+    if th.is_alive():
+        return None, f"took over {EVAL_TIMEOUT_S:g}s"
+    if "res" not in box:
+        return None, box.get("err", "no result")
+    res = box["res"]
+    sc = res.get("score") or {}
+    acts = res.get("actions") or []
+    top = next((a for a in acts if a.get("gain") is not None), None)
+    esc = [{"id": e["item"], "learned": bool(e.get("learned"))}
+           for e in (res.get("quality") or {}).get("escapes") or [] if not e.get("resolved")]
+    return {"score": sc.get("total"), "provisional": sc.get("status") == "provisional",
+            "top_action": top["action"] if top else None, "top_gain": top["gain"] if top else None,
+            "unresolved_escapes": esc, "ms": round((time.time() - t0) * 1000)}, None
+
+
+def _action_fix(text):
+    m = BACKTICK_RE.search(text or "")
+    return m.group(1) if m and m.group(1).startswith("accept") else "accept eval"
+
+
+def decide_notice(cur, state):
+    """The notice for headline cur, given the previous state (ref_score, drop). Returns (notice or None, state).
+    Priority: an unresolved escape, then a final-score drop of NOTICE_DROP or more below the reference (the
+    final score when last noticed, raised whenever the score improves), then a top action worth NOTICE_GAIN."""
+    ref, drop = state.get("ref_score"), state.get("drop")
+    final = cur.get("score") if cur.get("score") is not None and not cur.get("provisional") else None
+    if final is not None:
+        if drop and final > drop["from"] - NOTICE_DROP:
+            drop = None  # recovered
+        if drop:
+            drop["to"] = final
+        elif ref is not None and ref - final >= NOTICE_DROP:
+            drop, ref = {"from": ref, "to": final}, final
+        elif ref is None or final > ref:
+            ref = final
+    notice = None
+    esc = cur.get("unresolved_escapes") or []
+    if esc:
+        ids = ", ".join(e["id"] for e in esc[:3])
+        open_ = [e for e in esc if not e.get("learned")]
+        notice = {"reason": "escape", "key": "escape|" + ids,
+                  "summary": f"unresolved escape ({ids} failed in a full run after selection skipped it; score capped at 4).",
+                  "fix": "accept learn" if open_ else "accept run --tier full"}
+    elif drop:
+        notice = {"reason": "score_drop", "key": f"drop|{drop['from']}",
+                  "summary": f"evaluator score fell from {drop['from']:.1f} to {drop['to']:.1f}.", "fix": "accept eval"}
+    elif (cur.get("top_gain") or 0) >= NOTICE_GAIN:
+        act = " ".join(str(cur["top_action"]).split())
+        notice = {"reason": "action", "key": "action|" + act,
+                  "summary": f"one change is worth +{cur['top_gain']:.1f} on the evaluator score: {act[:110]}.",
+                  "fix": _action_fix(act)}
+    return notice, {"ref_score": ref, "drop": drop}
+
+
+def notice_line(n):
+    return f"accept eval: {n['summary']} Run: {n['fix']}"
+
+
+def update_eval_notice(m, ts):
+    """After a run: evaluate, store .accept/eval-last.json, and return a line to print if a notice newly became
+    true (else None). Never raises."""
+    if m.get("settings", {}).get("eval_notice", True) is False:
+        return None
+    try:
+        f = STATE / EVAL_LAST
+        try:
+            old = json.loads(f.read_text())
+            old = old if isinstance(old, dict) else {}
+        except (OSError, ValueError):
+            old = {}
+        cur, why = eval_headline()
+        if cur is None:
+            old["skipped"] = {"ts": ts, "why": why}
+            new, line = old, None
+        else:
+            cur["ts"] = ts
+            notice, st = decide_notice(cur, old)
+            prev_key = (old.get("notice") or {}).get("key")
+            if notice:
+                notice["since"] = ts if notice["key"] != prev_key else (old.get("notice") or {}).get("since", ts)
+            new = {"version": 1, "current": cur, "previous": old.get("current"), **st, "notice": notice}
+            line = notice_line(notice) if notice and notice["key"] != prev_key else None
+        tmp = f.with_name(f".{EVAL_LAST}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(new, indent=1) + "\n")
+        os.replace(tmp, f)
+        return line
+    except Exception:
+        return None
+
+
+def read_eval_notice():
+    try:
+        n = json.loads((STATE / EVAL_LAST).read_text()).get("notice")
+        return n if isinstance(n, dict) and n.get("summary") and n.get("fix") else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 # ---------------------------------------------------------------- status
 
 def _repo_files(walk_cap=20000):
@@ -1565,13 +1700,15 @@ def wired_in_repo(files):
 
 
 SETUP_FIX = "/acceptance-optimizer:accept-setup in Claude Code, or: accept scan && accept plan"
+EMPTY_STATUS = {"state": "none", "acceptance_files": 0, "untracked": [], "runs_since_full": None,
+                "days_since_full": None, "open_escapes": [], "wired": None, "wire_declined": False,
+                "local_history": False, "eval_notice": None, "summary": "", "fix": "", "message": ""}
 
 
 def status():
     """state, counts and two strings: `summary` (what is wrong) and `fix` (the command that fixes it).
     `message` is the two joined, as `accept status` prints it; empty when there is nothing to say."""
-    res = {"state": "none", "acceptance_files": 0, "untracked": [], "runs_since_full": None,
-           "days_since_full": None, "open_escapes": [], "wired": None, "summary": "", "fix": "", "message": ""}
+    res = dict(EMPTY_STATUS, untracked=[], open_escapes=[])
     files = _repo_files()
     acc = acceptance_files(files)
     res["acceptance_files"] = len(acc)
@@ -1589,10 +1726,13 @@ def status():
     try:
         m = json.loads(MANIFEST.read_text())
         items = [i for i in m.get("items", []) if isinstance(i, dict) and isinstance(i.get("cmd"), str)]
+        settings = m.get("settings") if isinstance(m.get("settings"), dict) else {}
     except (ValueError, OSError, AttributeError):
         return say("stale", "accept.json is not valid JSON.", "accept check (after fixing it)")
+    res["wire_declined"] = settings.get("wire") == "declined"
     res["untracked"] = [f for f in acc if not any(cmd_covers(i["cmd"], f) for i in items)]
     rows = history_tail()
+    res["local_history"] = bool(rows)
     fulls = [k for k, r in enumerate(rows) if r.get("tier") == "full"]
     if fulls:
         res["runs_since_full"] = sum(1 for r in rows[fulls[-1] + 1:] if r.get("tier") == "changed")
@@ -1613,7 +1753,16 @@ def status():
         x = res["open_escapes"]
         return say("stale", f"{', '.join(x[:3])} failed in a full run after selection skipped "
                             f"{'it' if len(x) == 1 else 'them'}.", "accept learn")
+    if settings.get("eval_notice", True) is not False:
+        res["eval_notice"] = read_eval_notice()
+        if res["eval_notice"] and res["eval_notice"].get("reason") == "escape" and res["open_escapes"]:
+            res["eval_notice"] = None  # the status line already names that escape and its fix
     if not fulls:
+        if not rows and (res["wired"] or res["wire_declined"]):
+            # An adopted project in a fresh clone or CI checkout: .accept/ is local and gitignored, so no history
+            # here is expected, not a lapse. Staleness applies once this checkout has run something.
+            res["state"] = "ok"
+            return res
         return say("stale", "No full run recorded yet.", "accept run --tier full")
     if res["runs_since_full"] > FULL_EVERY:
         return say("stale", f"{res['runs_since_full']} routine runs since the last full run.", "accept run --tier full")
@@ -1628,12 +1777,15 @@ def cmd_status(args):
     try:
         res = status()
     except Exception:
-        res = {"state": "none", "acceptance_files": 0, "untracked": [], "runs_since_full": None,
-               "days_since_full": None, "open_escapes": [], "wired": None, "summary": "", "fix": "", "message": ""}
+        res = dict(EMPTY_STATUS, untracked=[], open_escapes=[])
     if args.json:
         print(json.dumps(res))
-    elif res["message"]:
-        print(res["message"])
+    else:
+        if res["message"]:
+            print(res["message"])
+        n = res.get("eval_notice")
+        if n:
+            print(notice_line(n))
     sys.exit(0)
 
 
@@ -1894,7 +2046,11 @@ def cmd_gate(args):
     if not tree:
         print(f"accept gate: cannot identify the checked-out tree (no commit?). Run: {run_cmd}")
         sys.exit(1)
-    rows = [r for r in history() if r.get("git_tree") == tree]
+    allrows = history()
+    if not allrows:
+        print(f"accept gate: no run recorded in this checkout (.accept/ is local to each clone). Run: {run_cmd}")
+        sys.exit(1)
+    rows = [r for r in allrows if r.get("git_tree") == tree]
     now = time.time()
 
     def passed(r):

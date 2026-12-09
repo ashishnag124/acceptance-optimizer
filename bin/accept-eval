@@ -906,6 +906,13 @@ def main(argv=None):
     a = ap.parse_args(argv)
     root = Path(a.root).resolve() if a.root else find_root()
     res = evaluate(root, a.since)
+    if not res["runs_total"] and not a.json:
+        # .accept/ is local to each clone: a fresh clone or CI checkout has nothing to evaluate yet
+        print("accept eval: no run history in this checkout (.accept/history.jsonl is local to each clone). Run: accept run")
+        if a.min_score is not None:
+            print(f"accept eval: no score; --min-score {a.min_score:g} fails", file=sys.stderr)
+            return 1
+        return 0
     if a.json:
         print(json.dumps(res, indent=1, default=str))
     else:

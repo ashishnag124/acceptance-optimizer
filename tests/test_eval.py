@@ -312,7 +312,10 @@ def test_empty_history(tmp_path):
     assert res["score"]["total"] is None
     assert "insufficient data" in ev.report(res)
     p = run_cli(tmp_path, "--min-score", "1")
-    assert p.returncode == 1
+    assert p.returncode == 1 and "no score" in p.stderr
+    p = run_cli(tmp_path)   # a fresh clone: one clear line, not an empty report
+    assert p.returncode == 0 and p.stdout.count("\n") == 1 and "local to each clone" in p.stdout
+    assert json.loads(run_cli(tmp_path, "--json").stdout)["runs_total"] == 0
 
 
 def test_old_format_rows_do_not_crash(tmp_path):
