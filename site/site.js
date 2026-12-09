@@ -19,6 +19,24 @@
     clearTimeout(button._t);
     button._t = setTimeout(function () { button.textContent = "Copy"; }, 1800);
   }
+  // Let a wrapped command break only between words: each word becomes one unbreakable piece.
+  // The text is unchanged, so what is copied is exactly what is shown.
+  var codes = document.querySelectorAll(".cmd:not(.keep) pre code");
+  for (var c = 0; c < codes.length; c++) {
+    var el = codes[c];
+    if (el.children.length) continue;
+    var parts = el.textContent.split(/(\s+)/), frag = document.createDocumentFragment();
+    for (var k = 0; k < parts.length; k++) {
+      if (!parts[k]) continue;
+      if (/^\s+$/.test(parts[k])) { frag.appendChild(document.createTextNode(parts[k])); continue; }
+      var tok = document.createElement("span");
+      tok.className = "tok";
+      tok.textContent = parts[k];
+      frag.appendChild(tok);
+    }
+    el.textContent = "";
+    el.appendChild(frag);
+  }
   var buttons = document.querySelectorAll(".cmd button.copy");
   for (var i = 0; i < buttons.length; i++) {
     (function (b) {

@@ -11,7 +11,7 @@ __HEAD__
 </head>
 <body>
 __HEADER__
-<main id="main">
+<main id="main" class="home">
 <div class="hero">
   <div class="wrap">
     <p class="eyebrow">A Claude Code plugin and CLI for acceptance testing</p>
@@ -31,8 +31,8 @@ __HEADER__
 <section class="wrap" aria-labelledby="proof">
   <h2 id="proof">Where the method comes from</h2>
   <ul class="stats">
-    <li><strong>47 min &rarr; 3 min</strong><span>per routine deploy</span></li>
-    <li><strong>$6.50 &rarr; $0</strong><span>in model spend per routine deploy</span></li>
+    <li><strong><span class="was"><s>47 min</s> &rarr;</span> 3 min</strong><span>per routine deploy</span></li>
+    <li><strong><span class="was"><s>$6.50</s> &rarr;</span> $0</strong><span>in model spend per routine deploy</span></li>
     <li><strong>Full regression</strong><span>still runs before every promotion</span></li>
   </ul>
   <p>The approach was first built by hand on a production project whose full acceptance run took about 47 minutes and about $6.50 of Claude usage after every deploy, whatever had changed. 44 of those 47 minutes were in two places: a 23-minute vendor-limits check that spent most of its time waiting, and five tests that each start a real Claude Code session at $0.75 to $2.00 apiece.</p>

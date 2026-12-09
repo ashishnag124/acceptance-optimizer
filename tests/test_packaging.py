@@ -392,6 +392,38 @@ def test_every_page_has_meta_nav_and_footer(site):
     assert len(set(titles)) == len(titles)
 
 
+PALETTE = ("--bg", "--surface", "--text", "--muted", "--border", "--accent", "--accent-on", "--code")
+
+
+def test_css_defines_the_palette_for_both_modes(site):
+    css = (site / "styles.css").read_text()
+    light = re.search(r":root\s*\{(.*?)\}", css, re.S).group(1)
+    dark = re.search(r"@media \(prefers-color-scheme: dark\)\s*\{\s*:root\s*\{(.*?)\}", css, re.S).group(1)
+    for block in (light, dark):
+        for var in PALETTE:
+            assert re.search(re.escape(var) + r":\s*#[0-9A-Fa-f]{6};", block), var
+    # "Engineering paper": warm paper and vermilion, light and dark.
+    assert "--bg: #F6F2E9" in light and "--accent: #B83A0B" in light
+    assert "--bg: #16140F" in dark and "--accent: #FF8F57" in dark
+    assert "font-family" in css and "url(" not in css  # system fonts only, no external assets
+
+
+def test_every_page_has_the_narrowing_mark_and_favicon(site):
+    for name in PAGES:
+        html = (site / name).read_text()
+        header = re.search(r'<header class="site-header">.*?</header>', html, re.S).group(0)
+        assert '<svg class="mark"' in header and 'class="acc"' in header, name
+        assert 'M5 20.5h54L38.5 39v5.5h-13V39z' in header, name
+        icon = re.search(r'<link rel="icon" href="([^"]+)"', html).group(1)
+        assert icon.startswith("data:image/svg+xml,") and "M5%2020.5h54L38.5%2039v5.5h-13V39z" in icon, name
+        assert "prefers-color-scheme:dark" in icon, name
+        assert html.count('name="theme-color"') == 2, name
+        # The old green check-mark icon is gone everywhere.
+        for old in ("M8 16.5l5 5 11-12", "#0a6b4b", "%230a6b4b"):
+            assert old not in html, f"{name}: {old}"
+    assert 'class="mark mark-large"' in (site / "404.html").read_text()
+
+
 def test_internal_links_are_relative_and_resolve(site):
     import html as htmllib
     from urllib.parse import urlsplit
@@ -426,8 +458,9 @@ def test_hero_install_command_comes_first(site):
     assert 'id="hero-install"' in html and 'class="copy"' in html[first:first + 400]
     assert "/acceptance-optimizer:accept-setup" in html
     # The proof strip states the origin-story numbers, and the page ends with the same install command.
+    text = re.sub(r"<[^>]+>", "", html)  # the strip marks the old values up, so compare the text
     for stat in ("47 min &rarr; 3 min", "$6.50 &rarr; $0", "before every promotion"):
-        assert stat in html, stat
+        assert stat in text, stat
     assert html.count(hero) == 2 and html.rindex(hero) > html.index('id="docs"')
     for page in ("install.html", "how-it-works.html", "setup.html", "reference.html", "faq.html"):
         assert f'href="{page}"' in html, page

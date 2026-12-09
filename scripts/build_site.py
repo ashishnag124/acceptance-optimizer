@@ -44,13 +44,33 @@ REPO_URL = "https://github.com/ashishnag124/acceptance-optimizer"
 # The site's navigation, in order: (file, label). Every page in it must exist in site/.
 NAV = [("index.html", "Home"), ("install.html", "Install"), ("how-it-works.html", "How it works"),
        ("setup.html", "Setup"), ("reference.html", "Reference"), ("faq.html", "FAQ")]
-THEME = "#0a6b4b"
-FAVICON = ("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' "
-           "height='32' rx='7' fill='%230a6b4b'/%3E%3Cpath d='M8 16.5l5 5 11-12' fill='none' stroke='%23fff' "
-           "stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
-LOGO = ('<svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true" focusable="false">'
-        '<rect width="32" height="32" rx="7" fill="#0a6b4b"/><path d="M8 16.5l5 5 11-12" fill="none" stroke="#fff" '
-        'stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>')
+# Brand: icon 1 "Narrowing" (many tests in, one out) in the "Engineering paper" palette.
+# The page colours live in site/styles.css as custom properties; these are the same values
+# for the places CSS cannot reach (browser chrome and the favicon).
+THEME_LIGHT = "#F6F2E9"  # paper
+THEME_DARK = "#16140F"   # paper, dark
+MARK_SHAPES = ('<rect class="ink" fill="currentColor" x="5" y="4" width="15" height="11" rx="2.5"/>'
+               '<rect class="ink" fill="currentColor" x="24.5" y="4" width="15" height="11" rx="2.5"/>'
+               '<rect class="ink" fill="currentColor" x="44" y="4" width="15" height="11" rx="2.5"/>'
+               '<path class="ink" fill="currentColor" d="M5 20.5h54L38.5 39v5.5h-13V39z"/>'
+               '<circle class="acc" fill="#B83A0B" cx="32" cy="55" r="7"/>')
+
+
+def mark(size, cls="mark"):
+    """The Narrowing mark as inline SVG; .ink and .acc take their colours from the CSS variables."""
+    return (f'<svg class="{cls}" width="{size}" height="{size}" viewBox="0 0 64 64" aria-hidden="true" '
+            f'focusable="false">{MARK_SHAPES}</svg>')
+
+
+LOGO = mark(30)
+# The favicon follows the browser's colour scheme: ink and vermilion on light tabs, paper and
+# light vermilion on dark ones.
+_FAVICON_SVG = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><style>"
+                ".i{fill:#1B1913}.a{fill:#B83A0B}"
+                "@media (prefers-color-scheme:dark){.i{fill:#EEE7D7}.a{fill:#FF8F57}}</style>"
+                + MARK_SHAPES.replace('class="ink" fill="currentColor"', "class='i'")
+                .replace('class="acc" fill="#B83A0B"', "class='a'").replace('"', "'") + "</svg>")
+FAVICON = "data:image/svg+xml," + _FAVICON_SVG.replace("%", "%25").replace("#", "%23").replace("<", "%3C").replace(">", "%3E").replace(" ", "%20")
 
 
 def package_files(root):
@@ -157,13 +177,14 @@ def page_parts(name, preview):
     pre = "/" if name == "404.html" else ""
     head = [
         '<meta property="og:type" content="website">',
-        f'<meta name="theme-color" content="{THEME}">',
+        f'<meta name="theme-color" media="(prefers-color-scheme: light)" content="{THEME_LIGHT}">',
+        f'<meta name="theme-color" media="(prefers-color-scheme: dark)" content="{THEME_DARK}">',
         f'<link rel="icon" href="{FAVICON}">',
         f'<link rel="stylesheet" href="{pre}styles.css">',
         f'<script src="{pre}site.js" defer></script>',
     ]
     if preview:
-        head[1:1] = ['<meta property="og:image" content="__PREVIEW_IMAGE__">',
+        head[3:3] = ['<meta property="og:image" content="__PREVIEW_IMAGE__">',
                      '<meta name="twitter:card" content="summary_large_image">']
     def href(page):
         if not pre:
@@ -184,7 +205,8 @@ def page_parts(name, preview):
               f'      <li><a href="{REPO_URL}/issues">Report a problem</a></li>\n    </ul>\n'
               '    <p>acceptance-optimizer v__VERSION__. MIT licence. An independent project, not affiliated with Anthropic.</p>\n'
               '  </div>\n</footer>')
-    return {"__HEAD__": "\n".join(head), "__HEADER__": header, "__FOOTER__": footer}
+    return {"__HEAD__": "\n".join(head), "__HEADER__": header, "__FOOTER__": footer,
+            "__MARK_LARGE__": mark(96, "mark mark-large")}
 
 
 def render(text, subs, preview):
