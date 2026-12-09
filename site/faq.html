@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FAQ and troubleshooting · acceptance-optimizer</title>
+<meta name="description" content="Is the installer safe to pipe to bash, what acceptance-optimizer changes and how to undo it, why it ran everything, escapes and the score cap, turning hooks off, privacy, licence and where to report problems.">
+<meta property="og:title" content="acceptance-optimizer FAQ and troubleshooting">
+<meta property="og:description" content="Trust, undo, privacy and troubleshooting for acceptance-optimizer.">
+__HEAD__
+</head>
+<body>
+__HEADER__
+<main id="main" class="wrap doc">
+  <h1>FAQ and troubleshooting</h1>
+
+  <h2 id="trust">Trust and safety</h2>
+
+  <h3 id="pipe">Is it safe to pipe the installer to bash?</h3>
+  <p>Only if you trust the source, as with any such installer, so you do not have to:</p>
+  <ul>
+    <li><strong>Read it first:</strong> <a href="install.sh">install.sh</a> is a plain bash script. It needs no sudo and writes only to <code>~/.acceptance-optimizer</code>, <code>~/.local/bin</code> and, if Claude Code is present, Claude Code's plugin settings.</li>
+    <li><strong>It checks what it downloads:</strong> the archive's SHA-256 must match the published checksum, or it stops before unpacking anything. The whole script is one function called on its last line, so a download cut off half-way runs nothing.</li>
+    <li><strong>Or skip it:</strong> the plugin installs with one Claude Code command and no script (<a href="install.html#terminal">install</a>), or <a href="install.html#manual">download and verify the archive yourself</a>.</li>
+  </ul>
+
+  <h3 id="sends">Does it send my code anywhere?</h3>
+  <p>No. <code>accept</code> and the hooks are local Python scripts that read your repository and git history and write to <code>.accept/</code>. They make no network calls of their own; <code>accept run</code> runs your own tests, which reach whatever they already reach. The model calls involved are your own: the Claude Code session you run setup in, and any evals your own test suite already runs. The installer downloads from this site (or GitHub, for the plugin), and Claude Code fetches the marketplace as it does for any plugin.</p>
+
+  <h3 id="changes">What does it change?</h3>
+  <ul>
+    <li><strong>Always:</strong> <code>accept.json</code> (the plan) and <code>.accept/</code> (local logs and history).</li>
+    <li><strong>Only after your one yes in setup:</strong> the lines in your deploy scripts and CI that ran the whole suite now call <code>accept run</code>; it adds <code>scripts/accept</code>, <code>accept-eval</code> and <code>accept-wire</code>, a pre-push hook, <code>.github/workflows/accept.yml</code>, and <code>.accept/</code> in <code>.gitignore</code>. One local commit, never pushed. <a href="setup.html#diff">Example diff</a>.</li>
+    <li><strong>Outside your repositories:</strong> the plugin in Claude Code's settings, and with the one-line installer, <code>~/.acceptance-optimizer/</code> and links in <code>~/.local/bin</code>.</li>
+  </ul>
+
+  <h3 id="undo">How do I undo everything?</h3>
+  <ol class="steps">
+    <li>In each project: <code>accept wire --undo</code> if the wiring is not committed yet, otherwise <code>git revert</code> the setup commit. Then delete <code>accept.json</code> and <code>.accept/</code>.</li>
+    <li>The plugin: <code>claude plugin uninstall acceptance-optimizer@acceptance-optimizer</code> and <code>claude plugin marketplace remove acceptance-optimizer</code>.</li>
+    <li>The one-line installer: <code>curl -fsSL __SITE_URL__/install.sh | bash -s -- --uninstall</code>, which removes the plugin registration, the links and the install folder.</li>
+  </ol>
+
+  <h3 id="licence">What is the licence?</h3>
+  <p>MIT. The text is the <code>LICENSE</code> file in the download and the repository.</p>
+
+  <h2 id="trouble">Troubleshooting</h2>
+
+  <h3 id="no-tests">"It says my project has no acceptance tests"</h3>
+  <p>Detection is by pattern matching: test and script names, and code that drives a browser, calls a deployed URL or runs <code>curl</code>. Shell scripts count under an <code>e2e/</code>, <code>acceptance/</code> or <code>smoke/</code> directory. <code>node_modules</code>, <code>dist</code>, <code>build</code>, <code>target</code>, <code>.venv</code> and a root <code>vendor/</code> are never read. If your tests live elsewhere or look different, register them: <code>accept register path/to/test ...</code>, or add items to <code>accept.json</code> by hand (a command, a tier, a kind and paths; see the <a href="reference.html#manifest-items">reference</a>).</p>
+
+  <h3 id="ran-everything">"It ran everything"</h3>
+  <p>That is the fail-safe. A changed file that no item claims runs every scripted item, so a gap in the map costs time rather than coverage. <code>accept select</code> prints the reason, for example <code>src/new_module.py is not mapped to any item</code>. Add that path to the <code>paths</code> of the items that cover it, or to <code>settings.ignore</code> if it can never break an acceptance test. A file in <code>settings.always_full</code> (such as <code>accept.json</code>) also runs everything, and with no way to work out the change (no git history, no uncommitted files) every scripted item runs.</p>
+
+  <h3 id="escape">What is an escape, and why is my score capped at 4?</h3>
+  <p>An escape is a failure that a full run caught in an item that routine runs had skipped. While one is unresolved, <code>accept eval</code> caps the score at 4, because savings mean little if selection let a failure through. The full run that catches it adds the path rule automatically; the cap lifts once a later full run passes that item. The escape still counts against the quality part of the score while it is in the window (<code>accept eval --since</code> narrows the window).</p>
+
+  <h3 id="inconclusive">"INCONCLUSIVE" or exit code 3</h3>
+  <p>Something gave no verdict: an eval hit a usage limit, its turn cap or its timeout, or <code>--max-usd</code> stopped further evals. It says nothing about your product. Re-run later with <code>accept run --rerun-failed</code>; do not retry in a loop.</p>
+
+  <h3 id="no-full">"No full run recorded yet" on a fresh clone</h3>
+  <p>Run history lives in <code>.accept/</code>, which is not committed, so a new clone has none. In a project that is wired (or where wiring was declined) the session-start check stays silent about that until the clone has run something. If you still see it, the project is not wired yet: run <code>accept run --tier full</code> once, or ignore it until your next promotion.</p>
+
+  <h3 id="hooks-off">How do I turn the hooks off?</h3>
+  <p>Set <code>ACCEPT_OPTIMIZER_HOOKS=0</code> in the environment Claude Code starts in, or disable the plugin with <code>claude plugin disable acceptance-optimizer@acceptance-optimizer</code>. To stop only the daily suggestion to wire the deploy path, run <code>accept wire --decline</code>.</p>
+
+  <h3 id="no-plugin-cmd">The <code>/acceptance-optimizer:...</code> commands do not appear</h3>
+  <p>Run <code>/reload-plugins</code> or start a new session, then check <code>claude plugin list</code> and the <strong>Errors</strong> tab of <code>/plugin</code>. If the plugin is enabled in the project's <code>.claude/settings.json</code> but not installed on your machine, run <code>claude plugin install acceptance-optimizer --marketplace ashishnag124/acceptance-optimizer --scope project</code>. <code>claude plugin install ... --marketplace</code> needs Claude Code 2.1.292 or later; on older versions use the <a href="install.html#terminal-older">two-command form</a>.</p>
+
+  <h3 id="accept-not-found"><code>accept: command not found</code> in my own shell</h3>
+  <p>The plugin puts <code>accept</code> on the path of Claude Code's Bash tool only. In your shell, use <code>scripts/accept</code> in a wired repository, or the <a href="install.html#oneline">one-line installer</a>, and add <code>~/.local/bin</code> to <code>PATH</code> if it says so.</p>
+
+  <h3 id="windows">Does it work on Windows?</h3>
+  <p>Not tested. The hooks need <code>python3</code> and a POSIX system, and switch themselves off on Windows rather than fail.</p>
+
+  <h2 id="report">Where do I report a problem?</h2>
+  <p>Open an issue on GitHub: <a href="https://github.com/ashishnag124/acceptance-optimizer/issues">github.com/ashishnag124/acceptance-optimizer/issues</a>. Include <code>accept --help</code>'s first line or the version (<code>__VERSION__</code> here), your OS, and the output of <code>accept status --json</code>. Do not paste secrets from your logs.</p>
+</main>
+__FOOTER__
+</body>
+</html>

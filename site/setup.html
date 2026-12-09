@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The first ten minutes: setup and daily use · acceptance-optimizer</title>
+<meta name="description" content="What /acceptance-optimizer:accept-setup does step by step, what it asks, what it costs, the diff it proposes and how to say no; then day-to-day use and how to read accept eval.">
+<meta property="og:title" content="The first ten minutes with acceptance-optimizer">
+<meta property="og:description" content="Setup step by step, what it asks and costs, how to say no, daily use, and how to read the accept eval report.">
+__HEAD__
+</head>
+<body>
+__HEADER__
+<main id="main" class="wrap doc">
+  <h1>The first ten minutes</h1>
+  <p class="lead">After <a href="install.html">adding the plugin</a>, open Claude Code in your project and run:</p>
+  <div class="cmd">
+    <pre><code>/acceptance-optimizer:accept-setup</code></pre>
+    <button class="copy" type="button" hidden>Copy</button>
+  </div>
+  <p>Or just start a session: if the project has acceptance tests and no plan, the first line of the session says so and Claude offers the command once.</p>
+
+  <nav class="toc" aria-label="On this page">
+    <ul>
+      <li><a href="#steps">What setup does, step by step</a></li>
+      <li><a href="#asks">What it will ask you</a></li>
+      <li><a href="#cost">What it costs</a></li>
+      <li><a href="#diff">The diff it proposes</a></li>
+      <li><a href="#no">Saying no</a></li>
+      <li><a href="#daily">Day to day</a></li>
+      <li><a href="#eval">Reading <code>accept eval</code></a></li>
+    </ul>
+  </nav>
+
+  <h2 id="steps">What setup does, step by step</h2>
+  <ol class="steps">
+    <li><strong>Profile.</strong> <code>accept scan</code> finds the acceptance tests, which of them start a model, their fixed waits, what code each covers (from git history), and how deploy and CI run them today. It writes <code>.accept/profile.json</code>; nothing in your files changes.</li>
+    <li><strong>Draft the plan.</strong> <code>accept plan</code> writes <code>accept.json</code> as a draft: one item per test with a tier and paths, plus <code>review</code> notes where the script was unsure.</li>
+    <li><strong>Review.</strong> Claude resolves the notes it can decide from the repository (reading only the files a note names): mapping a test to its source paths, choosing 2–4 smoke items, narrowing an eval's paths, splitting one large script into steps. The rest becomes one question to you.</li>
+    <li><strong>Measure.</strong> One full run of your suite, <code>accept run --tier full</code>. If it includes evals, Claude tells you the estimated time and cost in one line first. Tests that already fail are recorded, not fixed.</li>
+    <li><strong>Budgets.</strong> <code>accept tune --apply</code> sets time budgets from that run and clears the draft flag when nothing is left to review.</li>
+    <li><strong>Wire.</strong> <code>accept wire</code> shows the diff that makes your deploy path and CI call <code>accept run</code>, and asks once. See <a href="#diff">the diff</a>.</li>
+    <li><strong>Check and commit.</strong> <code>accept check</code> must pass. Then one local commit, only if you said yes. It never pushes.</li>
+    <li><strong>Report,</strong> in at most five lines: the old suite's time and cost per deploy, the expected routine run, what was wired and what is left for you, failures it recorded, and how to undo.</li>
+  </ol>
+
+  <h2 id="asks">What it will ask you</h2>
+  <p>At most one batched question, with a default for each part, covering only what the repository cannot answer: for example which surface is your core path (for the smoke tier), spend limits for evals, your promotion branch, or a test whose mapping is ambiguous. Then, separately, the single yes or no for the wiring. If everything can be decided from the repository, the first question is skipped.</p>
+
+  <h2 id="cost">What it costs</h2>
+  <ul>
+    <li><strong>One measured full run of your own suite</strong>: the time it takes today, and whatever its evals spend. That is the largest cost, and it depends entirely on your suite.</li>
+    <li><strong>The setup conversation itself.</strong> In the <strong>simulated</strong> demo project, setup on Sonnet took 12 turns and about $0.15, with nothing to ask (the prompt told it to decide). A real project with more review notes will take more.</li>
+    <li>The scan, plan, run, tune, wire and check steps are scripts and spend no model tokens of their own (only your evals do, inside the measured run).</li>
+  </ul>
+
+  <h2 id="diff">The diff it proposes</h2>
+  <p><code>accept wire</code> first prints a diff of each edit, then a summary. This is the dry run on the <strong>simulated</strong> demo project, where <code>deploy.sh</code> and a GitHub workflow ran the whole suite (<code>bash e2e/acceptance.sh</code>); one diff and the list of new files are shortened to the line in brackets:</p>
+<pre class="sample"><code>--- a/deploy.sh
++++ b/deploy.sh
+@@ -2,5 +2,5 @@
+ # Deploy: type-check, run the acceptance suite, then upload.
+ set -e
+ python3 -m compileall -q src
+-bash e2e/acceptance.sh
++"$(git rev-parse --show-toplevel)/scripts/accept" run
+ echo "uploading build to staging..."
+(the same edit in .github/workflows/deploy.yml, then the files it would add)
+accept wire: 2 edit(s) in 2 file(s), 6 install(s), 0 to review by hand. CLI: scripts/accept
+  edit    .github/workflows/deploy.yml:12  [changed] e2e/acceptance.sh with no step runs every step
+  edit    deploy.sh:5  [changed] e2e/acceptance.sh with no step runs every step
+  install scripts/accept  the accept CLI, so deploy scripts and CI can call it
+  install scripts/accept-eval  the accept CLI, so deploy scripts and CI can call it
+  install scripts/accept-wire  the accept CLI, so deploy scripts and CI can call it
+  install .git/hooks/pre-push  pre-push hook: accept check before every push
+  install .github/workflows/accept.yml  CI: accept check and the gate tier on every pull request (add toolchain setup to its gate job)
+  install .gitignore  ignore .accept/ (run logs and history stay local)
+  note    selection in CI needs history: give actions/checkout `fetch-depth: 0`
+dry run: nothing changed. Apply with: accept wire --apply</code></pre>
+  <p>Lines marked <code>review</code> (none here) are matches it was not sure about: it lists them for you to change by hand and does not edit them. <code>.git/hooks/pre-push</code> is installed but never committed.</p>
+
+  <h2 id="no">Saying no</h2>
+  <ul>
+    <li><strong>At the wiring question:</strong> answer no. You keep the plan (<code>accept.json</code>) and can still run <code>accept run</code> yourself; your deploy path and CI are untouched, and nothing is committed.</li>
+    <li><strong>For good:</strong> <code>accept wire --decline</code> records "not wiring this project" in <code>accept.json</code>, so the session-start suggestion stops; <code>accept wire --undecline</code> removes it.</li>
+    <li><strong>After saying yes:</strong> <code>accept wire --undo</code> before you commit, or <code>git revert</code> the setup commit after.</li>
+    <li><strong>The whole thing:</strong> see <a href="faq.html#undo">undoing everything</a>.</li>
+  </ul>
+
+  <h2 id="daily">Day to day</h2>
+  <p>Claude follows the <code>acceptance</code> skill, so usually you just ask it to test the change. The commands, if you run them yourself:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>When</th><th>Command</th></tr></thead>
+    <tbody>
+      <tr><td>After a change</td><td><code>accept run</code></td></tr>
+      <tr><td>Which tests would run, and why</td><td><code>accept select</code></td></tr>
+      <tr><td>After fixing a failure</td><td><code>accept run --rerun-failed</code></td></tr>
+      <tr><td>Before a promotion or release</td><td><code>accept run --tier full</code></td></tr>
+      <tr><td>Anything need attention?</td><td><code>accept status</code></td></tr>
+      <tr><td>Monthly, or when asked</td><td><code>accept eval</code></td></tr>
+    </tbody>
+  </table></div>
+  <p>A run prints one line per item and, for anything that failed, the last 20 lines of its log; the same summary is in <code>.accept/last/summary.md</code>. Exit code 0 means everything passed, 1 that something failed, 3 that nothing failed but something gave no verdict (for example an eval hit a usage limit). <code>INCONCLUSIVE</code> is not evidence about your product; do not retry it in a loop.</p>
+
+  <h2 id="eval">Reading <code>accept eval</code></h2>
+  <p><code>accept eval</code> reads the recorded runs and spends no tokens. It compares your routine runs with running every item on every change, and scores the result out of 10 from five parts: time saved (25%), test-run spend saved (20%), quality (30%), reliability (15%) and hygiene (10%). The <code>acceptance-evaluator</code> agent runs it, spot-checks it, and reports in at most 15 lines.</p>
+  <p>The top of the report from the <strong>simulated</strong> demo project, verbatim:</p>
+<pre class="sample"><code>accept eval: 13 runs (all runs: 9 changed, 3 full, 1 scheduled) 20261209T031254..20261209T031502
+SCORE 8.6/10
+  time         9.4 x0.25  saving 84.4% (conservative of available baselines); 10 at >= 90%
+  cost         9.9 x0.20  test-run $ saving 88.9%; 10 at >= 90%
+  quality      6.0 x0.30  10 -4 x 1 escape(s)
+  reliability 10.0 x0.15  10 - 20 x 0.000 inconclusive - 2 x 0 flaky - 2 x 0 no-verdict
+  hygiene      9.8 x0.10  10 - 3 x 0 evals in gate/smoke - min(4, 0) overruns - 2 x 0.08 share without budget_s - 0 draft
+TIME (changed-tier runs: 9)
+  baseline estimated from history (serial, every non-scheduled item; 13/13 items measured): 16s/run
+  actual median 2s/run
+  saved vs estimate: median 14s/run, total 121s (84.4%)</code></pre>
+  <ul>
+    <li><strong>SCORE</strong> is the weighted mean of the five parts, then capped. While a failure that selection let through is unresolved, the score is capped at 4; the cap lifts once the rule is learned and a later full run passes. In the demo the escape had been resolved, so 8.6 stands, but quality keeps its 4-point deduction while the escape is in the window.</li>
+    <li><strong>time</strong> and <strong>cost</strong> compare routine runs with an estimated baseline: every item, one after another, at its median recorded time and cost. The report says how many items were measured; a baseline you measured before adoption can be added to <code>accept.json</code>.</li>
+    <li><strong>provisional</strong> next to the score means some part has too little data (for example fewer than 3 routine runs). It is a reason to collect runs, not to trust the number.</li>
+    <li><strong>ACTIONS</strong> at the end lists up to three fixes, each with the score it would gain.</li>
+  </ul>
+  <p>Agent-context tokens (what Claude avoids reading by getting the summary instead of logs) are reported as an estimate and are not scored. For CI, <code>accept eval --min-score 6</code> exits 1 below 6. The full definitions are in <code>docs/evaluation.md</code> in the download.</p>
+</main>
+__FOOTER__
+</body>
+</html>

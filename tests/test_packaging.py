@@ -19,7 +19,7 @@ def test_plugin_manifest():
     m = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())
     assert re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", m["name"])
     assert m["version"] and m["description"] and m["author"]["name"]
-    assert m["version"] == "0.3.0"
+    assert re.fullmatch(r"\d+\.\d+\.\d+", m["version"])
     assert m["homepage"] == "https://acceptance-optimizer.launchpa.dev"
     # Component directories are found by default location; nothing to point at.
     for key in ("commands", "agents", "skills", "hooks"):
@@ -228,7 +228,8 @@ def test_readme_documents_every_cli_option():
 # ------------------------------------------------------------ distribution site and bootstrap
 
 SITE_URL = "https://acceptance-optimizer.launchpa.dev"
-SITE_FILES = {"index.html", "404.html", "styles.css", "install.sh", "VERSION", "marketplace.json",
+PAGES = ["index.html", "install.html", "how-it-works.html", "setup.html", "reference.html", "faq.html", "404.html"]
+SITE_FILES = {*PAGES, "styles.css", "site.js", "install.sh", "VERSION", "marketplace.json",
               "acceptance-optimizer.tgz", "acceptance-optimizer.tgz.sha256",
               "acceptance-optimizer.zip", "acceptance-optimizer.zip.sha256"}
 BASH = shutil.which("bash")
@@ -293,7 +294,7 @@ def test_checksums_match(site):
         digest = hashlib.sha256((site / name).read_bytes()).hexdigest()
         assert (site / f"{name}.sha256").read_text() == f"{digest}  {name}\n"
     tgz_digest = hashlib.sha256((site / "acceptance-optimizer.tgz").read_bytes()).hexdigest()
-    assert tgz_digest in (site / "index.html").read_text()
+    assert tgz_digest in (site / "install.html").read_text()
 
 
 def test_zip_matches_tgz(site):
@@ -331,40 +332,174 @@ def test_build_is_deterministic(site, tmp_path):
 
 
 def test_build_substitutes_site_url_and_preview_image(site, tmp_path):
-    html = (site / "index.html").read_text()
-    assert "og:image" not in html and "summary_large_image" not in html  # no PREVIEW_IMAGE: dropped
-    assert f"curl -fsSL {SITE_URL}/install.sh | bash" in html
+    for name in PAGES:
+        html = (site / name).read_text()
+        assert "og:image" not in html and "summary_large_image" not in html, name  # no PREVIEW_IMAGE: dropped
+    assert f"curl -fsSL {SITE_URL}/install.sh | bash" in (site / "install.html").read_text()
     build_site(tmp_path / "s", SITE_URL="https://example.test/", PREVIEW_IMAGE="https://example.test/card.png")
-    html = (tmp_path / "s" / "index.html").read_text()
-    assert '<meta property="og:image" content="https://example.test/card.png">' in html
-    assert '<meta name="twitter:card" content="summary_large_image">' in html
-    assert "curl -fsSL https://example.test/install.sh | bash" in html and SITE_URL not in html
+    for name in PAGES:
+        html = (tmp_path / "s" / name).read_text()
+        assert '<meta property="og:image" content="https://example.test/card.png">' in html, name
+        assert '<meta name="twitter:card" content="summary_large_image">' in html, name
+        assert SITE_URL not in html, name
+    assert "curl -fsSL https://example.test/install.sh | bash" in (tmp_path / "s" / "install.html").read_text()
     assert 'ACCEPT_SITE_URL:-https://example.test}' in (tmp_path / "s" / "install.sh").read_text()
-    for name in ("index.html", "404.html", "install.sh", "marketplace.json"):
+    for name in [*PAGES, "install.sh", "marketplace.json", "styles.css", "site.js"]:
         assert not re.search(r"__[A-Z_]+__", (tmp_path / "s" / name).read_text()), name
 
 
+def test_build_fails_on_a_leftover_placeholder(tmp_path):
+    src = tmp_path / "src"
+    shutil.copytree(ROOT, src, ignore=shutil.ignore_patterns(".git", "dist", "__pycache__", ".pytest_cache", ".accept"))
+    (src / "site" / "faq.html").write_text((src / "site" / "faq.html").read_text() + "__NOT_A_THING__\n")
+    env = {k: v for k, v in os.environ.items() if k not in ("SITE_URL", "PREVIEW_IMAGE")}
+    p = subprocess.run(["sh", str(src / "scripts" / "build-site.sh"), "--out", str(tmp_path / "out")],
+                       capture_output=True, text=True, env=env, timeout=120)
+    assert p.returncode != 0 and "__NOT_A_THING__" in p.stdout + p.stderr
+
+
+ALLOWED_URLS = (SITE_URL + "/", "https://code.claude.com/docs/", "http://www.w3.org/2000/svg",
+                "https://github.com/ashishnag124/acceptance-optimizer")  # the source repository, linked on purpose
+
+
+def hrefs(html):
+    return re.findall(r'(?:href|src)="([^"]*)"', html)
+
+
 def test_html_is_self_contained(site):
-    allowed = (SITE_URL + "/", SITE_URL + '"', "https://code.claude.com/docs/", "http://www.w3.org/2000/svg",
-               "https://github.com/ashishnag124/acceptance-optimizer")  # the source repository, linked on purpose
-    for name in ("index.html", "404.html", "styles.css"):
+    for name in [*PAGES, "styles.css", "site.js"]:
         text = (site / name).read_text()
-        for url in re.findall(r"""(?:https?:)?//[^\s"'<>)]+""", text):
-            assert url.startswith(tuple(a.rstrip('"') for a in allowed)), f"{name}: external URL {url}"
-        assert "@import" not in text and "<script src" not in text
+        for url in re.findall(r"""(?<![\w:])(?:https?:)?//[^\s"'<>)`]+""", text):  # not vscode:// links
+            assert url == SITE_URL or url.startswith(ALLOWED_URLS), f"{name}: external URL {url}"
+        assert "@import" not in text and "fonts.googleapis" not in text
+        for src in re.findall(r'<script[^>]*src="([^"]+)"', text):
+            assert src in ("site.js", "/site.js"), f"{name}: script {src}"
+
+
+def test_every_page_has_meta_nav_and_footer(site):
+    for name in PAGES:
+        html = (site / name).read_text()
+        for needle in ("<title>", 'name="description"', 'property="og:title"', 'property="og:description"',
+                       'name="theme-color"', 'rel="icon" href="data:image/svg+xml', 'name="viewport"', 'lang="en"',
+                       'class="site-nav"', 'class="site-footer"', 'id="main"'):
+            assert needle in html, f"{name}: {needle}"
+        assert html.count("<main") == 1, name
+        title = re.search(r"<title>([^<]+)</title>", html).group(1)
+        assert len(title) > 10 and "__" not in title, name
+        if name != "404.html":
+            assert html.count('aria-current="page"') == 1, name
+    titles = [re.search(r"<title>([^<]+)</title>", (site / n).read_text()).group(1) for n in PAGES]
+    assert len(set(titles)) == len(titles)
+
+
+def test_internal_links_are_relative_and_resolve(site):
+    import html as htmllib
+    from urllib.parse import urlsplit
+    for name in PAGES:
+        html = (site / name).read_text()
+        ids = set(re.findall(r'id="([^"]+)"', html))
+        for raw in hrefs(html):
+            link = htmllib.unescape(raw)
+            parts = urlsplit(link)
+            if parts.scheme in ("http", "https", "data", "vscode", "mailto"):
+                continue
+            assert not parts.scheme and not parts.netloc, f"{name}: {link}"
+            if name == "404.html":  # served at any missing path, so it links from the root
+                assert link.startswith("/") or link.startswith("#"), f"{name}: {link}"
+            else:
+                assert not link.startswith("/"), f"{name}: {link} must be relative"
+            path = parts.path.lstrip("/") or ("index.html" if link.startswith("/") else name)
+            assert (site / path).is_file(), f"{name}: {link} does not resolve"
+            if parts.fragment:
+                target = ids if path == name else set(re.findall(r'id="([^"]+)"', (site / path).read_text()))
+                assert parts.fragment in target, f"{name}: {link} has no such anchor"
+
+
+def test_hero_install_command_comes_first(site):
     html = (site / "index.html").read_text()
-    for needle in ("<title>", 'name="description"', 'property="og:title"', 'property="og:description"',
-                   'name="theme-color"', 'rel="icon" href="data:image/svg+xml', 'name="viewport"', 'lang="en"'):
-        assert needle in html, needle
-    # Honest status: early preview, simulated demo only, MIT.
-    assert "Early preview" in html and "simulated" in html and "MIT" in html
-    assert "/acceptance-optimizer:accept-setup" in html and "accept scan" in html
-    # GitHub first, then the hosted marketplace, then the one-line installer
-    gh = html.index("claude plugin marketplace add ashishnag124/acceptance-optimizer")
-    hosted = html.index(f"claude plugin marketplace add {SITE_URL}/marketplace.json")
-    assert gh < hosted < html.index(f"curl -fsSL {SITE_URL}/install.sh | bash")
-    assert "not published" not in html
-    assert "accept wire --undo" in html and "OWNER/" not in html
+    hero = "claude plugin install acceptance-optimizer --marketplace ashishnag124/acceptance-optimizer"
+    first = html.index(hero)
+    for other in ("/plugin install", "claude plugin marketplace add", "curl -fsSL", "install.sh",
+                  "--marketplace " + SITE_URL, "extraKnownMarketplaces"):
+        if other in html:
+            assert first < html.index(other), other
+    assert 'id="hero-install"' in html and 'class="copy"' in html[first:first + 400]
+    assert "/acceptance-optimizer:accept-setup" in html
+    # Honest status: early preview, simulated demo only.
+    assert "Early preview" in html and "simulated" in html and "no measurements from a real project" in html
+    for page in ("install.html", "how-it-works.html", "setup.html", "reference.html", "faq.html"):
+        assert f'href="{page}"' in html, page
+
+
+def test_install_page_covers_every_surface(site):
+    html = (site / "install.html").read_text()
+    for anchor in ("terminal", "session", "desktop", "ide", "vscode", "jetbrains", "team", "without", "oneline",
+                   "manual", "agents", "not-supported", "update", "uninstall", "requirements", "downloads"):
+        assert f'id="{anchor}"' in html, anchor
+    for cmd in ("claude plugin install acceptance-optimizer --marketplace ashishnag124/acceptance-optimizer",
+                "/plugin install acceptance-optimizer --marketplace ashishnag124/acceptance-optimizer",
+                "claude plugin marketplace add ashishnag124/acceptance-optimizer",
+                "claude plugin install acceptance-optimizer@acceptance-optimizer",
+                f"claude plugin install acceptance-optimizer --marketplace {SITE_URL}/marketplace.json",
+                f"curl -fsSL {SITE_URL}/install.sh | bash", "claude plugin update acceptance-optimizer@acceptance-optimizer",
+                "claude plugin uninstall acceptance-optimizer@acceptance-optimizer", "--scope project",
+                "vscode://anthropic.claude-code/install-plugin?plugin=acceptance-optimizer&amp;marketplace=ashishnag124/acceptance-optimizer"):
+        assert cmd in html, cmd
+    team = re.search(r'id="team".*?<pre><code>(\{.*?\})</code></pre>', html, re.S).group(1)
+    settings = json.loads(team)
+    assert settings["enabledPlugins"] == {"acceptance-optimizer@acceptance-optimizer": True}
+    assert settings["extraKnownMarketplaces"]["acceptance-optimizer"]["source"] == \
+        {"source": "github", "repo": "ashishnag124/acceptance-optimizer"}
+
+
+def _help(cmd):
+    if cmd == "bootstrap":
+        argv = [BASH or "bash", str(ROOT / "scripts" / "bootstrap.sh"), "--help"]
+    elif cmd == "install.sh":
+        argv = [SH, str(ROOT / "install.sh"), "--help"]
+    else:
+        argv = [sys.executable, str(ROOT / "bin" / "accept"), cmd, "--help"]
+    p = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+    return p.stdout + p.stderr
+
+
+def test_documented_flags_exist(site):
+    """Every option the site shows for a command exists in that command's --help."""
+    import html as htmllib
+    pages = {n: (site / n).read_text() for n in PAGES}
+    sections = []
+    for name, html in pages.items():
+        for m in re.finditer(r'<(section|dl)[^>]*data-cmd="([^"]+)"[^>]*>(.*?)</\1>', html, re.S):
+            sections.append((name, m.group(2), htmllib.unescape(re.sub(r"<[^>]+>", " ", m.group(3)))))
+    cmds = {c for _, c, _ in sections}
+    assert {"scan", "plan", "select", "run", "status", "register", "learn", "tune", "gate", "wire", "audit", "check",
+            "eval", "bootstrap", "install.sh"} <= cmds
+    for name, cmd, text in sections:
+        helptext = _help(cmd)
+        for flag in set(re.findall(r"(?<![\w-])(--[a-z][a-z-]*)", text)):
+            assert flag in helptext, f"{name}: {cmd} {flag} is not in its --help"
+    # and the other way round: every accept option is on reference.html
+    ref = {c: t for n, c, t in sections if n == "reference.html"}
+    for cmd in ("plan", "select", "run", "status", "register", "learn", "tune", "gate", "wire", "eval"):
+        opts = set(re.findall(r"(?<![\w-])(--[a-z][a-z-]+)", _help(cmd))) - {"--help"}
+        missing = sorted(o for o in opts if o not in ref.get(cmd, ""))
+        assert not missing, f"reference.html: accept {cmd} options missing: {missing}"
+    # Commands shown anywhere on the site as `accept <sub> --flag` use real flags too.
+    for name, html in pages.items():
+        for sub, flags in re.findall(r"<code>accept ([a-z]+)((?: --[a-z-]+)+)", html):
+            helptext = _help(sub)
+            for flag in flags.split():
+                assert flag in helptext, f"{name}: accept {sub} {flag}"
+
+
+def test_marked_upcoming_features(site):
+    """Sentences about 0.3.1 features carry the marker until the feature is in the tree."""
+    text = " ".join((site / n).read_text() for n in PAGES)
+    have_eval_notice = "eval_notice" in (ROOT / "bin" / "accept").read_text() + \
+        "".join(p.read_text() for p in (ROOT / "hooks").glob("*.py"))
+    assert ("eval_notice" in text) and (have_eval_notice or "(coming in 0.3.1)" in text)
+    if "--decline" in text:
+        assert "--decline" in _help("wire")
 
 
 def test_bootstrap_syntax():
@@ -454,7 +589,7 @@ def test_bootstrap_installs_upgrades_and_uninstalls(server, tmp_path):
 
 @needs_bash_curl
 def test_bootstrap_upgrades_to_a_new_version(tmp_path):
-    # Build a second release (0.3.0 -> 9.9.9) from a copy of the tree, outside git.
+    # Build a second release (current version -> 9.9.9) from a copy of the tree, outside git.
     src = tmp_path / "src"
     shutil.copytree(ROOT, src, ignore=shutil.ignore_patterns(".git", "dist", "__pycache__", ".pytest_cache", ".accept"))
     home = tmp_path / "home"
@@ -463,16 +598,17 @@ def test_bootstrap_upgrades_to_a_new_version(tmp_path):
     code, out = boot(home, (tmp_path / "v1").as_uri(), "--no-claude", "--dir", str(tmp_path / "inst"))
     assert code == 0, out
     pj = src / ".claude-plugin" / "plugin.json"
-    pj.write_text(pj.read_text().replace('"version": "0.3.0"', '"version": "9.9.9"'))
+    old = json.loads(pj.read_text())["version"]
+    pj.write_text(pj.read_text().replace(f'"version": "{old}"', '"version": "9.9.9"'))
     (src / "bin" / "accept-extra").write_text("#!/bin/sh\necho extra\n")
     (src / "bin" / "accept-extra").chmod(0o755)
     build_site(tmp_path / "v2", root=src)
     code, out = boot(home, (tmp_path / "v2").as_uri(), "--no-claude", "--dir", str(tmp_path / "inst"))
     assert code == 0, out
-    assert "Upgraded 0.3.0 -> 9.9.9" in out
+    assert f"Upgraded {old} -> 9.9.9" in out
     assert os.readlink(tmp_path / "inst" / "current") == "9.9.9"
     assert sorted(p.name for p in (tmp_path / "inst").iterdir() if not p.name.startswith(".")) == \
-        ["0.3.0", "9.9.9", "current"]  # the previous version is kept for a rollback
+        sorted([old, "9.9.9", "current"])  # the previous version is kept for a rollback
     assert subprocess.run([str(home / ".local" / "bin" / "accept-extra")], capture_output=True,
                           text=True).stdout == "extra\n"
 

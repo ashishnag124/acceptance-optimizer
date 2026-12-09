@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Add acceptance-optimizer to your Claude · acceptance-optimizer</title>
+<meta name="description" content="How to add acceptance-optimizer to Claude Code in the terminal, inside a session, in the desktop app, in VS Code or JetBrains, for a whole team, or without Claude Code. With updating, uninstalling and requirements.">
+<meta property="og:title" content="Add acceptance-optimizer to your Claude">
+<meta property="og:description" content="One command adds the acceptance-optimizer plugin to Claude Code. Steps for every surface, for teams, and for use without Claude Code.">
+__HEAD__
+</head>
+<body>
+__HEADER__
+<main id="main" class="wrap doc">
+  <h1>Add it to your Claude</h1>
+  <p class="lead">acceptance-optimizer is a Claude Code plugin plus a small command-line tool, <code>accept</code>. Pick the section for where you use Claude.</p>
+
+  <nav class="toc" aria-label="On this page">
+    <ul>
+      <li><a href="#requirements">Requirements</a></li>
+      <li><a href="#terminal">Claude Code in the terminal</a></li>
+      <li><a href="#session">Inside a running session (<code>/plugin</code>)</a></li>
+      <li><a href="#desktop">Claude desktop app</a></li>
+      <li><a href="#ide">VS Code and JetBrains</a></li>
+      <li><a href="#team">For your whole team</a></li>
+      <li><a href="#without">Without Claude Code: the CLI, other agents</a></li>
+      <li><a href="#not-supported">Where it does not work</a></li>
+      <li><a href="#update">Update</a> and <a href="#uninstall">uninstall</a></li>
+      <li><a href="#downloads">Downloads and checksums</a></li>
+    </ul>
+  </nav>
+
+  <h2 id="requirements">Requirements</h2>
+  <ul>
+    <li><strong>Python 3.9 or newer</strong> as <code>python3</code>, and <strong>git</strong>. The tool has no other dependencies.</li>
+    <li><strong>macOS or Linux.</strong> Windows is not tested; on Windows the plugin's hooks switch themselves off rather than fail.</li>
+    <li><strong>Claude Code</strong> for the plugin: 2.1.292 or later for the one-line install below (2.1.275 or later for the in-session form). Older versions use the two-command form.</li>
+    <li>A project with acceptance tests: browser tests, scripts against a deployed URL, end-to-end or smoke scripts, or evals that start a model.</li>
+  </ul>
+
+  <h2 id="terminal">Claude Code in the terminal</h2>
+  <p>One command adds the marketplace (this project's GitHub repository) and installs the plugin for you, in every project:</p>
+  <div class="cmd">
+    <pre><code>claude plugin install acceptance-optimizer --marketplace ashishnag124/acceptance-optimizer</code></pre>
+    <button class="copy" type="button" hidden>Copy</button>
+  </div>
+  <p><strong>What you should see:</strong></p>
+<pre class="sample"><code>√ Successfully added marketplace: acceptance-optimizer (declared in user settings)
+Installing plugin "acceptance-optimizer@acceptance-optimizer"...√ Successfully installed plugin: acceptance-optimizer@acceptance-optimizer (scope: user)</code></pre>
+  <p><code>claude plugin list</code> then lists <code>acceptance-optimizer@acceptance-optimizer</code> with <code>Status: √ enabled</code>. We ran this command and the two below with Claude Code 2.1.340 in an empty home directory on Linux.</p>
+
+  <h3 id="terminal-older">Older Claude Code (before 2.1.292)</h3>
+  <p>The same thing in two steps:</p>
+  <div class="cmd">
+    <pre><code>claude plugin marketplace add ashishnag124/acceptance-optimizer
+claude plugin install acceptance-optimizer@acceptance-optimizer</code></pre>
+    <button class="copy" type="button" hidden>Copy</button>
+  </div>
+
+  <h3 id="terminal-nogit">Without GitHub</h3>
+  <p>The same plugin is served from this site as a checksum-pinned archive, so the install needs no git host:</p>
+  <div class="cmd">
+    <pre><code>claude plugin install acceptance-optimizer --marketplace __SITE_URL__/marketplace.json</code></pre>
+    <button class="copy" type="button" hidden>Copy</button>
+  </div>
+
+  <h3 id="after">After installing</h3>
+  <ol class="steps">
+    <li>Start <code>claude</code> in a project. If the project has acceptance tests but no plan, the session starts with one line from acceptance-optimizer saying so, and Claude mentions it once without starting anything. (It is silent when nothing needs attention, and shows the same note at most once a day per project.)</li>
+    <li>Type <code>/</code>: the skills <code>/acceptance-optimizer:accept-setup</code> and <code>/acceptance-optimizer:acceptance</code> are listed.</li>
+    <li>Run <code>/acceptance-optimizer:accept-setup</code>. <a href="setup.html">What it does</a>.</li>
+  </ol>
+  <p>The plugin puts <code>accept</code> on the path of Claude Code's Bash tool only. To run <code>accept --help</code> in your own shell too, use the <a href="#oneline">one-line installer</a>.</p>
+  <p>To try it for one session without installing anything: <code>claude --plugin-url __SITE_URL__/acceptance-optimizer.zip</code>.</p>
+
+  <h2 id="session">Inside a running session (<code>/plugin</code>)</h2>
+  <p>Type this in the Claude Code prompt (Claude Code 2.1.275 or later):</p>
+  <div class="cmd">
+    <pre><code>/plugin install acceptance-optimizer --marketplace ashishnag124/acceptance-optimizer</code></pre>
+    <button class="copy" type="button" hidden>Copy</button>
+  </div>
+  <p>According to the <a href="https://code.claude.com/docs/en/discover-plugins">Claude Code documentation</a>, Claude Code shows the source it resolved and asks you to confirm adding the marketplace, then opens the plugin's details, where you choose a scope: for you in every project, for everyone on this repository, or for you in this repository only. If the summary says <code>Run /reload-plugins to apply</code>, Claude Code runs that for you.</p>
+  <p>On older versions, or to browse first: <code>/plugin marketplace add ashishnag124/acceptance-optimizer</code>, then <code>/plugin install acceptance-optimizer@acceptance-optimizer</code> (or run <code>/plugin</code> and find it on the <strong>Discover</strong> tab). The <strong>Installed</strong> tab of <code>/plugin</code> then lists it with its scope.</p>
+  <p class="muted small">Not tested by us: we tested the terminal commands above; the in-session steps are as the documentation describes them.</p>
+
+  <h2 id="desktop">Claude desktop app</h2>
+  <p>Plugins work in the desktop app's <strong>Code</strong> tab, in local and SSH sessions. The terminal, the desktop app's local sessions and the VS Code extension on one computer read the same settings, so a plugin installed with the <a href="#terminal">terminal command</a> is also available in the desktop app.</p>
+  <p>To do it in the app: in a local or SSH session, click <strong>+</strong> next to the prompt box and select <strong>Add plugins</strong> (or <strong>Plugins</strong>, then <strong>Browse plugins</strong>), find <code>acceptance-optimizer</code>, and choose a scope. The app's plugin browser lists plugins from marketplaces you have already added; the documentation does not describe adding a marketplace there, so if it is not listed, run the terminal command once, or type the <a href="#session"><code>/plugin</code> command</a> in a desktop session.</p>
+  <p>The desktop documentation says plugins are not available in WSL sessions or in cloud sessions started from the app. <span class="muted">Not tested by us.</span></p>
+
+  <h2 id="ide">VS Code and JetBrains</h2>
+  <h3 id="vscode">VS Code</h3>
+  <p>With the Claude Code extension installed, open this link on the computer where VS Code runs. It opens the Claude Code panel on the install dialog; nothing installs until you pick a scope, and if the marketplace is new the dialog first asks you to add it:</p>
+  <p><a href="vscode://anthropic.claude-code/install-plugin?plugin=acceptance-optimizer&amp;marketplace=ashishnag124/acceptance-optimizer">Install in VS Code</a></p>
+  <p>By hand: type <code>/plugins</code> in the Claude Code prompt box to open <strong>Manage plugins</strong>. On the <strong>Marketplaces</strong> tab enter <code>ashishnag124/acceptance-optimizer</code>; on the <strong>Plugins</strong> tab find <code>acceptance-optimizer</code>, click <strong>Install</strong> and choose <strong>Install for you</strong>, <strong>Install for this project</strong> or <strong>Install locally</strong>. A plugin installed from the terminal at user scope is already there.</p>
+  <p class="muted small">Not tested by us; steps from the <a href="https://code.claude.com/docs/en/vs-code">VS Code page of the Claude Code documentation</a>. Whether VS Code forks such as Cursor handle the link is not documented.</p>
+  <h3 id="jetbrains">JetBrains IDEs</h3>
+  <p>The JetBrains plugin runs Claude Code in the IDE's terminal, so use the <a href="#terminal">terminal command</a> there, or the <a href="#session"><code>/plugin</code> command</a> in the session. <span class="muted">Not tested by us.</span></p>
+
+  <h2 id="team">For your whole team</h2>
+  <p>Commit this to <code>.claude/settings.json</code> at the top of the repository (merge it into the file if one exists). It declares where the plugin comes from and turns it on for everyone who works in the repository:</p>
+  <div class="cmd keep">
+    <pre><code>{
+  "extraKnownMarketplaces": {
+    "acceptance-optimizer": {
+      "source": { "source": "github", "repo": "ashishnag124/acceptance-optimizer" }
+    }
+  },
+  "enabledPlugins": {
+    "acceptance-optimizer@acceptance-optimizer": true
+  }
+}</code></pre>
+    <button class="copy" type="button" hidden>Copy</button>
+  </div>
+  <p>Committing it does not download the plugin onto teammates' machines. Each teammate runs this once per clone, from the repository:</p>
+  <div class="cmd">
+    <pre><code>claude plugin install acceptance-optimizer --marketplace ashishnag124/acceptance-optimizer --scope project</code></pre>
+    <button class="copy" type="button" hidden>Copy</button>
+  </div>
+  <p>We tested both: with the file committed, that command installs the plugin at project scope and keeps both entries (it may reformat the file). (Run in a repository without the file, the same command writes the <code>enabledPlugins</code> entry by itself; add the <code>extraKnownMarketplaces</code> part by hand.)</p>
+  <p>What the documentation adds, not tested by us: the marketplace entry takes effect only after each person trusts the folder in Claude Code; a teammate who wants it off for themselves sets <code>"acceptance-optimizer@acceptance-optimizer": false</code> in their own <code>.claude/settings.local.json</code>; and cloud sessions do not add marketplaces that a repository declares.</p>
+  <p>The plan itself (<code>accept.json</code>) and the deploy-path wiring are committed by setup, so teammates and CI use them with or without the plugin.</p>
+
+  <h2 id="without">Without Claude Code: the CLI, other agents</h2>
+  <h3 id="oneline">One-line installer (the CLI, plus the plugin if Claude Code is present)</h3>
+  <div class="cmd">
+    <pre><code>curl -fsSL __SITE_URL__/install.sh | bash</code></pre>
+    <button class="copy" type="button" hidden>Copy</button>
+  </div>
+  <p>macOS or Linux, no sudo, no git. It downloads <a href="acceptance-optimizer.tgz">acceptance-optimizer.tgz</a>, checks its SHA-256, unpacks it to <code>~/.acceptance-optimizer/__VERSION__</code> (with a <code>current</code> link), links <code>accept</code>, <code>accept-eval</code> and <code>accept-wire</code> into <code>~/.local/bin</code>, and, if the <code>claude</code> command is present, registers the plugin from that folder. Running it again upgrades in place. <a href="install.sh">Read the script first</a>; <a href="faq.html#pipe">is piping to bash safe?</a></p>
+  <p><strong>What you should see:</strong> <code>Checksum OK</code>, the install location, and a pointer to <code>/acceptance-optimizer:accept-setup</code>. Then <code>accept --help</code> lists the commands (add <code>~/.local/bin</code> to your <code>PATH</code> if the installer says it is not there).</p>
+  <p>Options go after <code>bash -s --</code>, for example <code>curl -fsSL __SITE_URL__/install.sh | bash -s -- --no-claude</code>:</p>
+  <dl class="opts" data-cmd="bootstrap">
+    <dt><code>--no-claude</code></dt><dd>install the CLI only; leave Claude Code alone</dd>
+    <dt><code>--dir DIR</code></dt><dd>install somewhere other than <code>~/.acceptance-optimizer</code></dd>
+    <dt><code>--bin-dir DIR</code></dt><dd>put the links somewhere other than <code>~/.local/bin</code></dd>
+    <dt><code>--uninstall</code></dt><dd>remove the plugin registration, the links and the install folder</dd>
+    <dt><code>--version</code></dt><dd>show the version the installer installs and the one installed</dd>
+  </dl>
+
+  <h3 id="manual">Without piping to bash</h3>
+  <p>Download, check and unpack the archive yourself, then add the folder as a local marketplace:</p>
+<pre><code>curl -fsSLO __SITE_URL__/acceptance-optimizer.tgz
+curl -fsSLO __SITE_URL__/acceptance-optimizer.tgz.sha256
+sha256sum -c acceptance-optimizer.tgz.sha256    # macOS: shasum -a 256 -c
+tar -xzf acceptance-optimizer.tgz
+claude plugin marketplace add ./acceptance-optimizer
+claude plugin install acceptance-optimizer@acceptance-optimizer</code></pre>
+  <p>The CLI runs straight from the folder: <code>./acceptance-optimizer/bin/accept --help</code>.</p>
+
+  <h3 id="agents">Into one repository, for any agent or plain CI</h3>
+  <p>The per-project installer copies the CLI into a repository (<code>scripts/accept</code>, <code>accept-eval</code>, <code>accept-wire</code>) and can add the rules for coding agents to <code>AGENTS.md</code>, the skill folders, a git pre-push hook and a CI workflow. After the one-line installer it is at <code>~/.acceptance-optimizer/current/install.sh</code>:</p>
+<pre><code>sh ~/.acceptance-optimizer/current/install.sh --all --skill .agents/skills /path/to/repo
+cd /path/to/repo &amp;&amp; scripts/accept scan &amp;&amp; scripts/accept plan</code></pre>
+  <dl class="opts" data-cmd="install.sh">
+    <dt><code>--bin-dir DIR</code></dt><dd>where to copy the CLI, relative to the repository (default <code>scripts</code>)</dd>
+    <dt><code>--hook</code></dt><dd>git pre-push hook that runs <code>accept check</code></dd>
+    <dt><code>--workflow</code></dt><dd><code>.github/workflows/accept.yml</code></dd>
+    <dt><code>--skill DIR</code></dt><dd>copy the <code>acceptance</code> and <code>accept-setup</code> skills to <code>DIR/</code></dd>
+    <dt><code>--agents-md</code></dt><dd>append the generic acceptance rules to <code>AGENTS.md</code>, once</dd>
+    <dt><code>--all</code></dt><dd><code>--hook</code>, <code>--workflow</code> and <code>--agents-md</code></dd>
+    <dt><code>--force</code></dt><dd>overwrite files that exist and differ (without it, nothing is ever overwritten)</dd>
+  </dl>
+  <p>Without the plugin there are no hooks: run <code>accept status</code> yourself, and let <code>accept check</code> in CI or the pre-push hook catch untracked tests. <code>accept plan</code> writes <code>.accept/AGENTS.snippet.md</code>, project-specific rules to paste into <code>AGENTS.md</code> or <code>CLAUDE.md</code>. The download's <code>templates/ADAPTERS.md</code> lists where Codex CLI, Cursor, GitHub Copilot and Gemini CLI read skills and instructions.</p>
+
+  <h2 id="not-supported">Where it does not work</h2>
+  <ul>
+    <li><strong>claude.ai chat and Cowork.</strong> They do not accept plugins that ship a <code>bin/</code> folder, as Claude Code's plugin validator warns, and this plugin needs one.</li>
+    <li><strong>Claude Code on the web and other cloud sessions.</strong> According to the documentation, cloud sessions get plugins only from your claude.ai account (see above), plugins installed on your computer do not carry over, and marketplaces a repository declares are not added there. What does work is the CLI committed to the repository by setup or the per-project installer: a cloud session can run <code>scripts/accept run</code> like any script. <span class="muted">Not tested by us.</span></li>
+    <li><strong>Windows</strong> is not tested. <strong>WSL sessions</strong> of the desktop app do not load plugins.</li>
+    <li><strong><code>claude -p</code></strong> (non-interactive) cannot run <code>/plugin</code>, but plugins already installed load there; install from the shell.</li>
+  </ul>
+
+  <h2 id="update">Update</h2>
+  <ul>
+    <li><strong>Plugin:</strong> <code>claude plugin update acceptance-optimizer@acceptance-optimizer</code>, or <strong>Update now</strong> on the plugin in <code>/plugin</code> → <strong>Installed</strong>. Claude Code does not auto-update third-party marketplaces unless you turn it on for this one under <code>/plugin</code> → <strong>Marketplaces</strong>. The plugin pins its version, so an update arrives when a new version is released.</li>
+    <li><strong>One-line installer:</strong> run it again. It keeps the previous version's folder for a rollback.</li>
+    <li><strong>A copy in a repository:</strong> run the per-project installer again with <code>--force</code>.</li>
+  </ul>
+
+  <h2 id="uninstall">Uninstall</h2>
+  <div class="cmd">
+    <pre><code>claude plugin uninstall acceptance-optimizer@acceptance-optimizer
+claude plugin marketplace remove acceptance-optimizer</code></pre>
+    <button class="copy" type="button" hidden>Copy</button>
+  </div>
+  <p>For a project-scope install add <code>--scope project</code> to the first command. After the one-line installer: <code>curl -fsSL __SITE_URL__/install.sh | bash -s -- --uninstall</code>. To take it out of a repository as well, see <a href="faq.html#undo">undoing everything</a>.</p>
+
+  <h2 id="downloads">Downloads and checksums</h2>
+  <ul class="downloads">
+    <li><a href="acceptance-optimizer.tgz">acceptance-optimizer.tgz</a> (v__VERSION__, __TGZ_SIZE__)<br>SHA-256 <code>__TGZ_SHA256__</code> (<a href="acceptance-optimizer.tgz.sha256">checksum file</a>)</li>
+    <li><a href="acceptance-optimizer.zip">acceptance-optimizer.zip</a>, the same files (<a href="acceptance-optimizer.zip.sha256">checksum file</a>)</li>
+    <li><a href="install.sh">install.sh</a>, the one-line installer</li>
+    <li><a href="marketplace.json">marketplace.json</a>, the hosted Claude Code marketplace</li>
+    <li>Source: <a href="https://github.com/ashishnag124/acceptance-optimizer">github.com/ashishnag124/acceptance-optimizer</a></li>
+  </ul>
+</main>
+__FOOTER__
+</body>
+</html>

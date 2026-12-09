@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How it works · acceptance-optimizer</title>
+<meta name="description" content="How acceptance-optimizer chooses which acceptance tests a change needs: tiers, path-based selection that fails safe, evals and cost caps, Claude Code hooks, self-tuning, deploy-path wiring and the deploy gate.">
+<meta property="og:title" content="How acceptance-optimizer works">
+<meta property="og:description" content="Tiers, selection that fails safe, cost caps, hooks, self-tuning and the deploy gate: how acceptance-optimizer runs only the acceptance tests a change needs.">
+__HEAD__
+</head>
+<body>
+__HEADER__
+<main id="main" class="wrap doc">
+  <h1>How it works</h1>
+  <p class="lead">A script reads your project once, writes a plan (<code>accept.json</code>), and from then on runs only the acceptance tests a change needs. The model is used for judgement calls at setup and to read a short summary, nothing else.</p>
+
+  <nav class="toc" aria-label="On this page">
+    <ul>
+      <li><a href="#problem">The problem</a></li>
+      <li><a href="#tiers">Tiers</a></li>
+      <li><a href="#selection">Selection, and how it fails safe</a></li>
+      <li><a href="#evals">Evals, scripted checks and cost caps</a></li>
+      <li><a href="#hooks">What the hooks do</a></li>
+      <li><a href="#tuning">Self-tuning</a></li>
+      <li><a href="#wire">Rewiring the deploy path</a></li>
+      <li><a href="#gate">The deploy gate</a></li>
+      <li><a href="#files">What is committed, what is not</a></li>
+      <li><a href="#tokens">The token rule</a></li>
+    </ul>
+  </nav>
+
+  <h2 id="problem">The problem</h2>
+  <p>Projects built with coding agents tend to grow slow, expensive acceptance suites: browser tests, scripts against a deployed URL, waits on a vendor's rate limit, and evals that start a model session. The usual practice is to run all of it after every change, and an agent reads every log. A one-line change to the docs then costs as much as a rewrite of the checkout flow. acceptance-optimizer makes the cost follow the change instead of the suite, and keeps a full run before promotion as the backstop.</p>
+
+  <h2 id="tiers">Tiers</h2>
+  <p>Every acceptance test becomes an <em>item</em> in <code>accept.json</code> with a command, a tier, a kind (scripted or eval) and the source paths it covers. Each <code>accept run</code> works through the tiers in order and stops early when a cheap one fails.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Tier</th><th>What goes in it</th><th>When it runs</th></tr></thead>
+    <tbody>
+      <tr><td>gate</td><td>Unit tests, lint, a build: cheap and local</td><td>First, on every run</td></tr>
+      <tr><td>smoke</td><td>2–4 scripted checks of the core path; nothing that starts a model</td><td>Every run, after the gate</td></tr>
+      <tr><td>change</td><td>Most acceptance tests, each mapped to the source paths it covers</td><td>Only when the change touches those paths; all of them in a full run</td></tr>
+      <tr><td>full</td><td>Items worth running only before a promotion</td><td><code>accept run --tier full</code></td></tr>
+      <tr><td>scheduled</td><td>Slow checks such as long waits on a vendor's timer</td><td><code>accept run --tier scheduled</code>, from a scheduled CI job</td></tr>
+    </tbody>
+  </table></div>
+  <p>A routine run (<code>accept run</code>, tier <code>changed</code>) is gate, then smoke, then the selected change-tier items in parallel. A full run is everything except the scheduled tier.</p>
+
+  <h2 id="selection">Selection, and how it fails safe</h2>
+  <ul>
+    <li><strong>The map.</strong> <code>accept scan</code> works out what each test covers from git history (source directories that changed in the same commits) and, for files it registers later, their imports. Setup reviews the map; you can edit <code>paths</code> by hand.</li>
+    <li><strong>The change.</strong> Files changed since the merge-base with the pull request target or origin's default branch, plus uncommitted and untracked files. With no such branch: uncommitted files, else the last commit. If even that fails, every scripted change-tier item runs.</li>
+    <li><strong>Fail safe.</strong> A changed file that no item claims runs <em>every</em> scripted item, so a gap in the map costs time, not coverage. Files listed under <code>settings.ignore</code> (docs and markdown by default) never select anything; files under <code>settings.always_full</code> (such as <code>accept.json</code> itself) force every scripted item.</li>
+    <li><strong>Fail fast.</strong> Nothing that starts a model runs if the gate or smoke fails.</li>
+    <li><strong>Backstop.</strong> Selection is only as good as the map, so a full run before each promotion runs everything. A failure it catches that selection skipped is an <em>escape</em>, and it becomes a new path rule automatically (see <a href="#tuning">self-tuning</a>).</li>
+  </ul>
+  <p>To see why an item would or would not run, without running anything: <code>accept select</code>.</p>
+
+  <h2 id="evals">Evals, scripted checks and cost caps</h2>
+  <ul>
+    <li><strong>Scripted</strong> items are ordinary commands. They spend no model tokens.</li>
+    <li><strong>Evals</strong> start a model session (detected from <code>claude -p</code>, Anthropic or OpenAI SDK imports and similar). They are kept off the gate and smoke tiers, run only on an explicit path match or in the full tier, and run in their own smaller pool of parallel lanes.</li>
+    <li><strong>Caps.</strong> Each eval gets <code>ACCEPT_MAX_TURNS</code> and <code>ACCEPT_MAX_USD</code> from its item's <code>max_turns</code> and <code>max_usd</code>; the command passes them on, for example <code>claude -p ... --max-turns "$ACCEPT_MAX_TURNS" --max-budget-usd "$ACCEPT_MAX_USD"</code>. <code>accept run --max-usd X</code> launches no further evals once the run has recorded $X.</li>
+    <li><strong>Three outcomes.</strong> Pass, fail, and inconclusive. A usage limit, a turn cap or a timeout is no verdict, not a product failure, and the first usage-limit hit stops the remaining evals.</li>
+    <li><strong>Cost is measured,</strong> from the result object Claude Code prints (<code>--output-format json</code> or <code>stream-json</code>), or from <code>ACCEPT_COST_USD=</code> lines other tools print. These are Claude Code's client-side estimates, not billing data.</li>
+    <li><strong>Shared limits.</strong> Items that share a vendor rate limit take a named <code>lock</code> and run one at a time, with an optional gap between them.</li>
+  </ul>
+
+  <h2 id="hooks">What the hooks do</h2>
+  <p>The Claude Code plugin adds four small script hooks. They spend no model tokens (about 26 ms per tool call and 120 ms at session start on the development machine), never stop a session if they break, and <code>ACCEPT_OPTIMIZER_HOOKS=0</code> turns them all off.</p>
+  <ul>
+    <li><strong>Session start.</strong> Runs <code>accept status</code> and, only when something needs attention, adds one line to the session with the fix: no plan or a draft plan (<code>/acceptance-optimizer:accept-setup</code>), untracked tests, no recent full run or an unresolved escape (<code>accept register</code>, <code>accept learn</code> or <code>accept run --tier full</code>), or a plan in use that nothing in the deploy path calls (<code>accept wire</code>). Claude is told to mention it once and start nothing unasked. The same note appears at most once a day per project; it is silent otherwise and outside git repositories.</li>
+    <li><strong>New acceptance tests are registered.</strong> When Claude creates a file that is an acceptance test in a project with <code>accept.json</code>, the hook runs <code>accept register</code> and tells Claude in one line which item it added, with its tier and paths inferred. Files created through shell commands are not seen; <code>accept status</code> and <code>accept check</code> still catch them.</li>
+    <li><strong>Broad-run reminder.</strong> When Claude is about to run the whole suite (<code>playwright test</code> with no filter, <code>cypress run</code> without <code>--spec</code>, <code>accept run --tier full</code> outside setup, or your own command via <code>ACCEPT_OPTIMIZER_REMIND_RE</code>), it adds one line suggesting <code>accept run</code>. It never blocks.</li>
+    <li><strong>Strict mode</strong> (<code>ACCEPT_OPTIMIZER_STRICT=1</code>): instead of registering a new acceptance test that no item covers, refuse to create it.</li>
+  </ul>
+  <p><strong>Evaluator notice.</strong> After each <code>accept run</code> the script also computes the evaluator's score (no tokens) and remembers it. Only when there is something worth acting on does it print one line, and the next session start repeats it once: an unresolved escape, a final score that fell by a point or more, or one change that would add a point or more to the score. Each line names the command to run. <code>"eval_notice": false</code> under <code>settings</code> in <code>accept.json</code> turns it off.</p>
+  <p><strong>Fresh clones.</strong> Run history lives in <code>.accept/</code>, which is not committed. In a fresh clone or CI checkout of a project that is already wired (or where wiring was declined), having no history is expected, so the session-start check stays silent instead of asking for a full run; it starts checking once that checkout has run something.</p>
+
+  <h2 id="tuning">Self-tuning: register, learn, tune</h2>
+  <ul>
+    <li><strong>Register.</strong> New acceptance test files get an item with a command, tier, kind and paths inferred (the hook above, or <code>accept register PATH...</code>). <code>accept check</code> fails a change that leaves one untracked.</li>
+    <li><strong>Learn.</strong> After every full run, each escape's skipped changes become path globs on the item that failed, recorded in the run. <code>accept learn</code> does the same by hand; <code>settings.auto_learn: false</code> turns the automatic step off. Once a later full run passes the item, the escape counts as resolved.</li>
+    <li><strong>Tune.</strong> <code>accept tune --apply</code> sets each item's budget to 1.5 times the median of its last 10 passing runs, and the routine and full-run budgets from recent runs. It also lists flaky items and items that never pass.</li>
+  </ul>
+  <p>Nobody hand-edits budgets. You edit <code>accept.json</code> only for judgement: which items are smoke, an eval's paths, a shared lock, splitting one large script into steps.</p>
+
+  <h2 id="wire">Rewiring the deploy path, with one consent</h2>
+  <p>Saving time only helps if the deploy script and CI stop running the whole suite. <code>accept wire</code> finds deploy, release, publish and promote scripts, <code>package.json</code> scripts and <code>Makefile</code> targets with those names, and CI workflow steps, and shows a diff replacing the old suite command with <code>accept run</code>. It also lists what it would install: a copy of the CLI under <code>scripts/</code>, a git pre-push hook running <code>accept check</code>, a CI workflow running <code>accept check</code> and the gate tier, and <code>.accept/</code> in <code>.gitignore</code>.</p>
+  <ul>
+    <li>Nothing changes until you say yes, once. Then <code>accept wire --apply</code> makes the edits and keeps the originals.</li>
+    <li>Only clear matches are edited; anything unusual is listed for you to change by hand.</li>
+    <li><code>accept wire --undo</code> restores every file byte for byte and removes what it installed (it refuses a file you changed since, unless you add <code>--force</code>). After committing, revert the commit instead.</li>
+    <li>Not wiring this project? <code>accept wire --decline</code> records that in <code>accept.json</code>, so the daily suggestion stops for everyone; <code>accept wire --undecline</code> removes it.</li>
+  </ul>
+
+  <h2 id="gate">The deploy gate: <code>accept gate</code></h2>
+  <p>For deploy steps that should not run tests themselves but should refuse to ship untested code: <code>accept gate</code> exits 0 only if a passing run is recorded for exactly the tree that is checked out (HEAD plus uncommitted and untracked changes). <code>--tier full</code> requires a full run, as before a promotion; <code>--max-age-min N</code> requires a recent one. <code>accept wire --gate</code> puts it in front of deploy steps that run no acceptance tests. It must run in the checkout that was tested, so a fresh CI checkout has nothing to show it.</p>
+
+  <h2 id="files">What is committed, what is not</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Commit</th><th>Keep out of git</th></tr></thead>
+    <tbody>
+      <tr><td><code>accept.json</code>, the plan; the deploy scripts and CI files <code>accept wire</code> edited; what it installed (<code>scripts/accept</code>, <code>accept-eval</code>, <code>accept-wire</code>, <code>.github/workflows/accept.yml</code>)</td>
+          <td class="wrap-code"><code>.accept/</code>: the profile, run logs, <code>history.jsonl</code>, <code>last/</code>, <code>wire.json</code> and its backups, the hooks' once-a-day stamps. <code>accept wire --apply</code> adds it to <code>.gitignore</code>.</td></tr>
+    </tbody>
+  </table></div>
+  <p>The pre-push hook lives in <code>.git/hooks/</code>, which git never commits. Keep <code>.accept/history.jsonl</code> between CI runs only if you want budget checks or <code>accept eval</code> in CI.</p>
+
+  <h2 id="tokens">The token rule</h2>
+  <p>Scripts do the mechanical work: profiling, selection, running, timing, costing, tuning and scoring are deterministic Python and spend no model tokens. The model is used at setup for the judgement calls the script flags, and after a run it reads <code>.accept/last/summary.md</code>: one line per item plus the last 20 log lines of anything that failed. It does not open passing logs or transcripts. The evaluator agent works the same way: the script computes the score, the agent spot-checks it with one command and reports in at most 15 lines.</p>
+</main>
+__FOOTER__
+</body>
+</html>

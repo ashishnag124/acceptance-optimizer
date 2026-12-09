@@ -1,4 +1,5 @@
-/* acceptance-optimizer site. System fonts, one accent colour, no external assets. */
+/* acceptance-optimizer site. System fonts, one accent colour, no external assets.
+   Contrast ratios are noted against the background they sit on (WCAG AA needs 4.5:1 for body text). */
 :root {
   --bg: #ffffff;
   --fg: #1b1f23;
@@ -7,8 +8,10 @@
   --accent-fg: #ffffff;  /* 6.5:1 on --accent */
   --line: #d6dde3;
   --code-bg: #f3f6f8;
-  --note-bg: #fff8e1;
+  --panel: #f7faf9;
+  --note-bg: #fff8e1;    /* --fg on it: 15:1 */
   --note-line: #b7791f;
+  --hero-bg: #eef6f2;    /* --fg 14.9:1, --accent 5.9:1 */
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
@@ -16,12 +19,14 @@
     --bg: #111518;
     --fg: #e6eaee;
     --muted: #a9b4be;     /* 8.7:1 on --bg */
-    --accent: #5fd3a8;    /* 9.9:1 on --bg */
-    --accent-fg: #0b1a14;
+    --accent: #5fd3a8;    /* 9.9:1 on --bg, 8.9:1 on --code-bg */
+    --accent-fg: #0b1a14; /* 9.6:1 on --accent */
     --line: #2c353c;
     --code-bg: #1a2026;
-    --note-bg: #2a2412;
+    --panel: #161c20;
+    --note-bg: #2a2412;   /* --fg on it: 12:1 */
     --note-line: #d9a441;
+    --hero-bg: #13201b;   /* --fg 13.6:1, --accent 8.8:1 */
   }
 }
 
@@ -32,51 +37,138 @@ body {
   background: var(--bg);
   color: var(--fg);
   font: 1rem/1.6 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  overflow-wrap: break-word;
 }
-main, header, footer { max-width: 46rem; margin: 0 auto; padding: 0 1.25rem; }
-header { padding-top: 2.5rem; }
-footer { padding-bottom: 3rem; color: var(--muted); font-size: .9rem; border-top: 1px solid var(--line); margin-top: 3rem; padding-top: 1.25rem; }
+.wrap, .page-head, .flow-wrap { max-width: 48rem; margin: 0 auto; padding: 0 1.25rem; }
+
+/* Skip link */
+.skip { position: absolute; left: -999px; top: .5rem; background: var(--accent); color: var(--accent-fg); padding: .6rem 1rem; border-radius: 6px; z-index: 10; }
+.skip:focus { left: .5rem; }
+
+/* Site header and navigation */
+.site-header { border-bottom: 1px solid var(--line); background: var(--bg); }
+.site-header .wrap { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .25rem 1rem; padding-top: .35rem; padding-bottom: .35rem; }
+.brand { display: inline-flex; align-items: center; gap: .5rem; min-height: 2.75rem; font-weight: 700; color: var(--fg); text-decoration: none; font-size: 1.05rem; }
+.brand svg { flex: none; }
+.site-nav ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0 .15rem; margin-left: -.6rem; }
+.site-nav li { margin: 0; }
+.site-nav a { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0 .6rem; color: var(--fg); text-decoration: none; border-radius: 6px; }
+.site-nav a:hover { color: var(--accent); text-decoration: underline; }
+.site-nav a[aria-current="page"] { color: var(--accent); font-weight: 600; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: .3em; }
+
+/* Page heading */
+.page-head { padding-top: 2rem; }
+.page-head p.lead { margin-bottom: .5rem; }
 
 h1 { font-size: 1.9rem; line-height: 1.2; margin: 0 0 .5rem; letter-spacing: -.01em; }
-h2 { font-size: 1.3rem; margin: 2.5rem 0 .75rem; }
-h3 { font-size: 1.05rem; margin: 1.5rem 0 .5rem; }
-p, ul, ol { margin: 0 0 1rem; }
+h2 { font-size: 1.35rem; line-height: 1.3; margin: 2.5rem 0 .75rem; }
+h3 { font-size: 1.1rem; margin: 1.75rem 0 .5rem; }
+h2[id], h3[id] { scroll-margin-top: 1rem; }
+p, ul, ol, dl { margin: 0 0 1rem; }
 li { margin-bottom: .35rem; }
-.lead { font-size: 1.15rem; color: var(--fg); }
+.lead { font-size: 1.15rem; }
 .muted { color: var(--muted); }
+.small { font-size: .9rem; }
 
 a { color: var(--accent); text-underline-offset: .15em; }
 a:hover { text-decoration-thickness: 2px; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
 
-code, pre, kbd { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: .92em; }
+code, pre, kbd { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: max(.92em, .875rem); }
 code { background: var(--code-bg); padding: .1em .3em; border-radius: 4px; overflow-wrap: anywhere; }
-pre { background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; padding: .85rem 1rem; overflow-x: auto; margin: 0 0 1rem; line-height: 1.5; }
-pre code { background: none; padding: 0; overflow-wrap: normal; }
+pre { background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; padding: .85rem 1rem; overflow-x: auto; margin: 0 0 1rem; line-height: 1.5; max-width: 100%; }
+pre code { background: none; padding: 0; overflow-wrap: normal; font-size: 1em; }
+pre.sample { font-size: .9rem; }
+pre.sample code { font-size: 1em; }
 
-.status { background: var(--note-bg); border-left: 4px solid var(--note-line); padding: .75rem 1rem; border-radius: 4px; margin: 1.25rem 0; }
-.status p:last-child { margin-bottom: 0; }
+/* Notes */
+.status, .note { background: var(--note-bg); border-left: 4px solid var(--note-line); padding: .75rem 1rem; border-radius: 4px; margin: 1.25rem 0; }
+.status p:last-child, .note p:last-child { margin-bottom: 0; }
+.label { display: inline-block; font-size: .875rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
 
-.install { position: relative; }
-.install pre { padding-right: 6rem; min-height: 3.9rem; display: flex; align-items: center; }
+/* A command with a copy button */
+.cmd { position: relative; margin: 0 0 1rem; }
+.cmd pre { margin: 0; padding-right: 5.75rem; min-height: 3.6rem; display: flex; align-items: center; }
 .copy {
-  position: absolute; top: .55rem; right: .55rem;
+  position: absolute; top: .4rem; right: .4rem;
   font: inherit; font-size: .9rem; font-weight: 600;
   color: var(--accent-fg); background: var(--accent);
-  border: 0; border-radius: 6px; padding: .35rem .9rem; cursor: pointer; min-height: 2.75rem; min-width: 2.75rem;
+  border: 0; border-radius: 6px; padding: 0 .9rem; cursor: pointer; min-height: 2.75rem; min-width: 4.75rem;
 }
 .copy:hover { filter: brightness(1.1); }
+
+/* Home page hero */
+.hero { background: var(--hero-bg); border-bottom: 1px solid var(--line); }
+.hero .wrap { padding-top: 2.25rem; padding-bottom: 1.75rem; }
+.hero h2 { margin-top: 1.5rem; font-size: 1.2rem; }
+.hero .cmd pre { background: var(--bg); border-color: var(--accent); border-width: 2px; font-size: 1rem; }
+.hero .then { font-size: 1.05rem; }
+
+/* "What happens next" strip */
+ol.flow { list-style: none; counter-reset: flow; padding: 0; display: grid; gap: .75rem; grid-template-columns: 1fr; }
+ol.flow li { counter-increment: flow; margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: .75rem .9rem .8rem 3rem; position: relative; }
+ol.flow li::before { content: counter(flow); position: absolute; left: .8rem; top: .75rem; width: 1.6rem; height: 1.6rem; border-radius: 50%; background: var(--accent); color: var(--accent-fg); font-weight: 700; display: flex; align-items: center; justify-content: center; font-size: .9rem; }
+ol.flow strong { display: block; }
 
 ol.steps { padding-left: 1.4rem; }
 ol.steps li { margin-bottom: .75rem; }
 
-table { border-collapse: collapse; width: 100%; margin: 0 0 1rem; font-size: .95rem; display: block; overflow-x: auto; }
-th, td { text-align: left; padding: .45rem .6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
-th { font-weight: 600; }
+/* Links into the docs */
+.cards { list-style: none; padding: 0; display: grid; gap: .75rem; grid-template-columns: 1fr; }
+.cards li { margin: 0; }
+.cards a { display: block; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 8px; text-decoration: none; color: var(--fg); min-height: 2.75rem; }
+.cards a:hover { border-color: var(--accent); }
+.cards a strong { color: var(--accent); display: block; }
 
-.downloads li code { font-size: .8rem; }
+/* Tables scroll inside their own box on narrow screens */
+.table-wrap { overflow-x: auto; margin: 0 0 1rem; border: 1px solid var(--line); border-radius: 8px; }
+table { border-collapse: collapse; width: 100%; font-size: .95rem; }
+th, td { text-align: left; padding: .5rem .65rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+th { font-weight: 600; background: var(--panel); }
+td code { overflow-wrap: anywhere; }
+td:first-child { min-width: 8.5rem; }
+td.wrap-code code { white-space: normal; }
+
+dl.opts dt { font-weight: 600; margin-top: .6rem; }
+dl.opts dd { margin: 0 0 .4rem 1rem; }
+
+.toc { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: .75rem 1rem; margin: 1.25rem 0; }
+.toc ul { margin: 0; padding-left: 1.2rem; }
+.toc li { margin: 0; }
+.toc a { display: inline-block; padding: .55rem 0; }
+
+details { border: 1px solid var(--line); border-radius: 8px; padding: 0 1rem; margin: 0 0 .75rem; }
+details[open] { padding-bottom: .5rem; }
+summary { cursor: pointer; font-weight: 600; min-height: 2.75rem; display: flex; align-items: center; }
+
+.downloads li code { font-size: .875rem; }
+
+/* Footer */
+.site-footer { border-top: 1px solid var(--line); margin-top: 3.5rem; padding: 1.25rem 0 3rem; color: var(--muted); font-size: .9rem; }
+.site-footer ul { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 0 1rem; margin: 0 0 .5rem; }
+.site-footer li { margin: 0; }
+.site-footer li a { display: inline-flex; align-items: center; min-height: 2.75rem; }
 
 @media (min-width: 40rem) {
   h1 { font-size: 2.4rem; }
-  header { padding-top: 4rem; }
+  .page-head { padding-top: 3rem; }
+  .hero .wrap { padding-top: 3.25rem; padding-bottom: 2.5rem; }
+  ol.flow { grid-template-columns: repeat(2, 1fr); }
+  .cards { grid-template-columns: repeat(2, 1fr); }
 }
+@media (min-width: 62rem) {
+  ol.flow { grid-template-columns: repeat(5, 1fr); }
+  ol.flow li { padding: 2.75rem .8rem .8rem; }
+  ol.flow li::before { top: .8rem; }
+  .flow-wrap { max-width: 70rem; margin: 0 auto; padding: 0 1.25rem; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
+}
+.doc { padding-top: 2rem; }
+@media (min-width: 40rem) { .doc { padding-top: 3rem; } }
+/* Commands with a copy button wrap instead of scrolling, so the whole command is visible on a phone. */
+.cmd pre code { white-space: pre-wrap; overflow-wrap: break-word; }
+.cmd.keep pre code { white-space: pre; overflow-wrap: normal; }
+.cmd.keep pre { display: block; padding-top: 3.5rem; padding-right: 1rem; }

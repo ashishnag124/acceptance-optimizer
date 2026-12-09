@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference: commands, options, accept.json · acceptance-optimizer</title>
+<meta name="description" content="Every accept command and option, exit codes, the accept.json fields, environment variables, and the files acceptance-optimizer writes.">
+<meta property="og:title" content="acceptance-optimizer reference">
+<meta property="og:description" content="Commands and options, exit codes, accept.json fields, environment variables and files written, for acceptance-optimizer v__VERSION__.">
+__HEAD__
+</head>
+<body>
+__HEADER__
+<main id="main" class="wrap doc">
+  <h1>Reference</h1>
+  <p class="lead">For v__VERSION__. Every command spends no model tokens. <code>accept COMMAND --help</code> prints the same options.</p>
+
+  <nav class="toc" aria-label="On this page">
+    <ul>
+      <li><a href="#commands">Commands</a></li>
+      <li><a href="#exit">Exit codes</a></li>
+      <li><a href="#manifest"><code>accept.json</code></a></li>
+      <li><a href="#env">Environment variables</a></li>
+      <li><a href="#files">Files it writes</a></li>
+      <li><a href="#skills">Skills, agent and hooks in Claude Code</a></li>
+    </ul>
+  </nav>
+
+  <h2 id="commands">Commands</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Command</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td><a href="#cmd-scan"><code>accept scan</code></a></td><td>Profile the project (writes <code>.accept/profile.json</code>)</td></tr>
+      <tr><td><a href="#cmd-plan"><code>accept plan</code></a></td><td>Draft <code>accept.json</code> from the profile, with review notes</td></tr>
+      <tr><td><a href="#cmd-select"><code>accept select</code></a></td><td>Which items the current change needs, and why</td></tr>
+      <tr><td><a href="#cmd-run"><code>accept run</code></a></td><td>Gate, then smoke, then the selected items in parallel</td></tr>
+      <tr><td><a href="#cmd-status"><code>accept status</code></a></td><td>One line when something needs attention; never runs tests</td></tr>
+      <tr><td><a href="#cmd-register"><code>accept register</code></a></td><td>Add items for new acceptance test files</td></tr>
+      <tr><td><a href="#cmd-learn"><code>accept learn</code></a></td><td>Path rules from failures a full run caught after selection skipped them</td></tr>
+      <tr><td><a href="#cmd-tune"><code>accept tune</code></a></td><td>Budgets from run history; flags flaky items</td></tr>
+      <tr><td><a href="#cmd-gate"><code>accept gate</code></a></td><td>For deploy scripts: exit 0 only if this tree has a recent passing run</td></tr>
+      <tr><td><a href="#cmd-wire"><code>accept wire</code></a></td><td>Make the deploy path and CI call <code>accept run</code></td></tr>
+      <tr><td><a href="#cmd-audit"><code>accept audit</code></a></td><td>Time and cost per item; what to demote, fix or delete</td></tr>
+      <tr><td><a href="#cmd-check"><code>accept check</code></a></td><td>For CI: fails on untracked acceptance tests and blown budgets</td></tr>
+      <tr><td><a href="#cmd-eval"><code>accept eval</code></a></td><td>What it saved and whether quality held, with a score out of 10</td></tr>
+    </tbody>
+  </table></div>
+  <p><code>accept eval</code> and <code>accept wire</code> run <code>accept-eval</code> and <code>accept-wire</code> from the same folder; both can also be called directly.</p>
+
+  <section id="cmd-scan" data-cmd="scan">
+    <h3><code>accept scan</code></h3>
+    <p>Finds acceptance files (by test and script names, and by content: a browser, a deployed URL, <code>curl</code> run as a process; any shell script under <code>e2e/</code>, <code>acceptance/</code> or <code>smoke/</code> except helpers), which start a model, fixed waits, the source areas each covers from git history, product surfaces (MCP tools, HTTP routes), how deploy and CI run tests, and durations from existing JUnit, Playwright, Vitest or Jest reports. No options.</p>
+  </section>
+
+  <section id="cmd-plan" data-cmd="plan">
+    <h3><code>accept plan</code></h3>
+    <dl class="opts">
+      <dt><code>--force</code></dt><dd>redraft over an existing <code>accept.json</code></dd>
+    </dl>
+    <p>Also writes <code>.accept/AGENTS.snippet.md</code>, project-specific rules for <code>AGENTS.md</code> or <code>CLAUDE.md</code>.</p>
+  </section>
+
+  <section id="cmd-select" data-cmd="select">
+    <h3><code>accept select</code></h3>
+    <dl class="opts">
+      <dt><code>--base REF</code></dt><dd>git ref to diff against (default: the merge-base with the pull request target or origin's default branch, else uncommitted changes, else the last commit; uncommitted changes are always included)</dd>
+      <dt><code>--json</code></dt><dd>machine-readable output</dd>
+    </dl>
+  </section>
+
+  <section id="cmd-run" data-cmd="run">
+    <h3><code>accept run</code></h3>
+    <dl class="opts">
+      <dt><code>--tier gate|smoke|changed|full|scheduled</code></dt><dd>default <code>changed</code>: gate, smoke and the selected change-tier items. <code>full</code> is everything except scheduled items</dd>
+      <dt><code>--base REF</code></dt><dd>as for <code>accept select</code></dd>
+      <dt><code>--items a,b</code></dt><dd>run these item ids</dd>
+      <dt><code>--rerun-failed</code></dt><dd>run the items that did not pass last time</dd>
+      <dt><code>--no-gate</code></dt><dd>skip the gate tier (for example after a deploy whose gate already ran)</dd>
+      <dt><code>--dry-run</code></dt><dd>list what would run, run nothing</dd>
+      <dt><code>--max-usd X</code></dt><dd>launch no further evals once this run has recorded $X</dd>
+      <dt><code>--tail N</code></dt><dd>log lines shown per failed item (default 20)</dd>
+    </dl>
+    <p>After a full run it learns path rules from escapes automatically (see <a href="#cmd-learn"><code>accept learn</code></a>).</p>
+  </section>
+
+  <section id="cmd-status" data-cmd="status">
+    <h3><code>accept status</code></h3>
+    <dl class="opts">
+      <dt><code>--json</code></dt><dd>fields <code>state</code> (none, unplanned, draft, stale or ok), <code>summary</code>, <code>fix</code>, <code>message</code>, <code>untracked</code>, <code>open_escapes</code>, <code>runs_since_full</code>, <code>days_since_full</code>, <code>wired</code>, <code>wire_declined</code>, <code>local_history</code>, <code>eval_notice</code> (the evaluator notice, if any)</dd>
+    </dl>
+    <p>Prints nothing when all is well. Always exits 0.</p>
+  </section>
+
+  <section id="cmd-register" data-cmd="register">
+    <h3><code>accept register PATH...</code></h3>
+    <dl class="opts">
+      <dt><code>--json</code></dt><dd>machine-readable output</dd>
+    </dl>
+    <p>Skips files that are not acceptance tests or already have an item; leaves a <code>review</code> note on each new item.</p>
+  </section>
+
+  <section id="cmd-learn" data-cmd="learn">
+    <h3><code>accept learn</code></h3>
+    <dl class="opts">
+      <dt><code>--dry-run</code></dt><dd>show the rules without writing them</dd>
+    </dl>
+  </section>
+
+  <section id="cmd-tune" data-cmd="tune">
+    <h3><code>accept tune</code></h3>
+    <dl class="opts">
+      <dt><code>--apply</code></dt><dd>write the new budgets (1.5 times the median of the last 10 passing runs per item, and of recent runs for the tier budgets) and clear the draft flag when nothing needs review</dd>
+    </dl>
+  </section>
+
+  <section id="cmd-gate" data-cmd="gate">
+    <h3><code>accept gate</code></h3>
+    <dl class="opts">
+      <dt><code>--tier gate|smoke|changed|full</code></dt><dd>the run that must have passed (default <code>changed</code>; a broader tier also counts)</dd>
+      <dt><code>--max-age-min N</code></dt><dd>the passing run must be at most N minutes old</dd>
+    </dl>
+    <p>Compares the tree that is checked out (HEAD plus uncommitted and untracked changes, ignoring <code>.accept/</code>) with the tree recorded by passing runs.</p>
+  </section>
+
+  <section id="cmd-wire" data-cmd="wire">
+    <h3><code>accept wire</code></h3>
+    <p>Without options: a dry run that prints the diff of every proposed edit, what it would install, and what to review by hand.</p>
+    <dl class="opts">
+      <dt><code>--apply</code></dt><dd>make the edits and installs; originals and a record go to <code>.accept/wire.json</code></dd>
+      <dt><code>--undo</code></dt><dd>restore every edited file byte for byte and remove what was installed; refuses files changed since</dd>
+      <dt><code>--decline</code></dt><dd>record "not wiring this project" in <code>accept.json</code> (<code>settings.wire</code>); <code>accept status</code> stops suggesting it</dd>
+      <dt><code>--undecline</code></dt><dd>remove that record</dd>
+      <dt><code>--json</code></dt><dd>machine-readable plan or result</dd>
+      <dt><code>--root DIR</code></dt><dd>project directory (default: the git top level of the current directory)</dd>
+      <dt><code>--force</code></dt><dd>edit files with uncommitted changes; undo over later changes</dd>
+      <dt><code>--gate</code></dt><dd>also put <code>accept gate</code> before deploy steps that run no acceptance tests</dd>
+      <dt><code>--accept CMD</code></dt><dd>how scripts call the CLI (default: the copy in the repository, installed to <code>scripts/</code> if missing)</dd>
+    </dl>
+  </section>
+
+  <section id="cmd-audit" data-cmd="audit">
+    <h3><code>accept audit</code></h3>
+    <p>Time and cost per item from run history, overlap, items over budget, flaky items and items that never pass. No options.</p>
+  </section>
+
+  <section id="cmd-check" data-cmd="check">
+    <h3><code>accept check</code></h3>
+    <p>Fails on an acceptance test without an item, an eval in the gate or smoke tier, or an item or tier over budget. No options. Used by the pre-push hook and the CI workflow.</p>
+  </section>
+
+  <section id="cmd-eval" data-cmd="eval">
+    <h3><code>accept eval</code></h3>
+    <dl class="opts">
+      <dt><code>--json</code></dt><dd>the full structured result</dd>
+      <dt><code>--since N|DATE</code></dt><dd>only the last N runs, or runs on or after an ISO date</dd>
+      <dt><code>--md FILE</code></dt><dd>also write a markdown report</dd>
+      <dt><code>--min-score N</code></dt><dd>exit 1 if a final score is below N, or there is no score</dd>
+      <dt><code>--strict</code></dt><dd>with <code>--min-score</code>, a provisional score below N also exits 1</dd>
+      <dt><code>--root DIR</code></dt><dd>evaluate another project (default: the git top level of the current directory)</dd>
+    </dl>
+    <p>How the baseline, savings and score are computed: <code>docs/evaluation.md</code> in the download, and <a href="setup.html#eval">reading the report</a>.</p>
+  </section>
+
+  <h2 id="exit">Exit codes</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Command</th><th>Codes</th></tr></thead>
+    <tbody>
+      <tr><td><code>accept run</code></td><td>0 every item passed; 1 an item failed; 3 nothing failed but something gave no verdict or was not run (inconclusive, evals stopped by a usage limit or by <code>--max-usd</code>); 2 usage error; 130 interrupted</td></tr>
+      <tr><td>an item's own command</td><td>exit 75 to report "no verdict" (inconclusive)</td></tr>
+      <tr><td><code>accept check</code>, <code>accept gate</code></td><td>0 or 1</td></tr>
+      <tr><td><code>accept eval --min-score</code></td><td>1 when a final score is below the minimum or there is no score</td></tr>
+      <tr><td><code>accept status</code></td><td>always 0</td></tr>
+      <tr><td>per-project <code>install.sh</code></td><td>0 all in place; 1 something skipped because a different file exists; 2 usage error</td></tr>
+    </tbody>
+  </table></div>
+
+  <h2 id="manifest"><code>accept.json</code></h2>
+  <p>The plan, committed to the repository. <code>accept plan</code> drafts it; setup and the self-tuning commands keep it current.</p>
+  <h3 id="manifest-top">Top level</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Field</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><td><code>version</code></td><td>format version, <code>1</code></td></tr>
+      <tr><td><code>draft</code></td><td><code>true</code> until review notes are resolved; <code>accept tune --apply</code> clears it</td></tr>
+      <tr><td><code>note</code></td><td>a reminder from <code>accept plan</code></td></tr>
+      <tr><td><code>settings</code></td><td>see below</td></tr>
+      <tr><td><code>budgets</code></td><td><code>routine_s</code>, <code>full_s</code> (seconds per routine and full run) and <code>full_usd</code>; set by <code>accept tune --apply</code></td></tr>
+      <tr><td><code>baseline</code></td><td>optional, measured before adoption: <code>wall_s</code>, <code>usd</code>, <code>tokens</code>, <code>note</code>; <code>accept eval</code> reports savings against it as well</td></tr>
+      <tr><td><code>items</code></td><td>the list of items</td></tr>
+    </tbody>
+  </table></div>
+  <h3 id="manifest-settings"><code>settings</code></h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Field</th><th>Meaning (default from <code>accept plan</code>)</th></tr></thead>
+    <tbody>
+      <tr><td><code>lanes</code></td><td>parallel scripted items (4)</td></tr>
+      <tr><td><code>eval_lanes</code></td><td>parallel evals (2)</td></tr>
+      <tr><td><code>default_timeout_s</code></td><td>timeout for an item with no budget (900)</td></tr>
+      <tr><td><code>always_full</code></td><td>globs whose change runs every scripted item (includes <code>accept.json</code>)</td></tr>
+      <tr><td><code>ignore</code></td><td>globs that never select anything (<code>**/*.md</code>, <code>docs/**</code>, <code>LICENSE</code>, <code>.accept/**</code>)</td></tr>
+      <tr><td><code>inconclusive_patterns</code></td><td>log text that means "no verdict", such as <code>usage limit</code></td></tr>
+      <tr><td><code>locks</code></td><td><code>{"name": {"spacing_s": N}}</code>: minimum gap between items sharing a lock</td></tr>
+      <tr><td><code>auto_learn</code></td><td><code>false</code> stops full runs from adding path rules</td></tr>
+      <tr><td><code>wire</code></td><td><code>"declined"</code> after <code>accept wire --decline</code></td></tr>
+      <tr><td><code>eval_notice</code></td><td><code>false</code> turns off the evaluator notice after runs and at session start</td></tr>
+    </tbody>
+  </table></div>
+  <h3 id="manifest-items">Each item</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Field</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><td><code>id</code></td><td>unique name</td></tr>
+      <tr><td><code>cmd</code></td><td>the shell command that runs it</td></tr>
+      <tr><td><code>tier</code></td><td><code>gate</code>, <code>smoke</code>, <code>change</code>, <code>full</code> or <code>scheduled</code></td></tr>
+      <tr><td><code>kind</code></td><td><code>scripted</code> or <code>eval</code> (starts a model)</td></tr>
+      <tr><td><code>paths</code></td><td>globs of the source it covers; a change matching one selects the item</td></tr>
+      <tr><td><code>budget_s</code></td><td>expected seconds; set by <code>accept tune --apply</code></td></tr>
+      <tr><td><code>timeout_s</code></td><td>hard limit (default three times <code>budget_s</code>, else <code>default_timeout_s</code>)</td></tr>
+      <tr><td><code>max_turns</code>, <code>max_usd</code></td><td>eval caps, passed to the command as <code>ACCEPT_MAX_TURNS</code> and <code>ACCEPT_MAX_USD</code></td></tr>
+      <tr><td><code>lock</code></td><td>name of a shared rate limit; items with the same lock run one at a time</td></tr>
+      <tr><td><code>review</code></td><td>notes for a person or setup to resolve; delete each when done</td></tr>
+    </tbody>
+  </table></div>
+
+  <h2 id="env">Environment variables</h2>
+  <h3 id="env-hooks">Claude Code hooks (read where Claude Code starts)</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Variable</th><th>Effect</th></tr></thead>
+    <tbody>
+      <tr><td><code>ACCEPT_OPTIMIZER_HOOKS=0</code></td><td>turns every hook off</td></tr>
+      <tr><td><code>ACCEPT_OPTIMIZER_STRICT=1</code></td><td>refuse to create an untracked acceptance test instead of registering it</td></tr>
+      <tr><td><code>ACCEPT_OPTIMIZER_REMIND_RE</code></td><td>regular expression for your own raw acceptance command, such as <code>npm run test:e2e</code>, to get the broad-run reminder</td></tr>
+      <tr><td><code>ACCEPT_OPTIMIZER_ACCEPT</code></td><td>path of the <code>accept</code> the hooks call (default: the plugin's own)</td></tr>
+      <tr><td><code>ACCEPT_OPTIMIZER_HOOK_TIMEOUT</code></td><td>seconds the hooks wait for <code>accept</code> (default 2 at session start, 5 for register)</td></tr>
+    </tbody>
+  </table></div>
+  <h3 id="env-items">Given to each item's command</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Variable</th><th>Value</th></tr></thead>
+    <tbody>
+      <tr><td><code>ACCEPT_ITEM</code></td><td>the item's id</td></tr>
+      <tr><td><code>ACCEPT_RUN_DIR</code></td><td>this run's folder under <code>.accept/runs/</code></td></tr>
+      <tr><td><code>ACCEPT_MAX_TURNS</code>, <code>ACCEPT_MAX_USD</code></td><td>the item's caps, when set</td></tr>
+    </tbody>
+  </table></div>
+  <p>An item can report cost and tokens by printing a Claude Code result object (<code>--output-format json</code> or <code>stream-json</code>) or lines <code>ACCEPT_COST_USD=</code>, <code>ACCEPT_TOKENS_IN=</code>, <code>ACCEPT_TOKENS_OUT=</code>. On GitHub Actions, <code>GITHUB_BASE_REF</code> sets the default base for selection.</p>
+  <h3 id="env-installer">One-line installer</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Variable</th><th>Effect</th></tr></thead>
+    <tbody>
+      <tr><td><code>ACCEPT_HOME</code></td><td>install root (default <code>~/.acceptance-optimizer</code>)</td></tr>
+      <tr><td><code>ACCEPT_SITE_URL</code></td><td>where to download from (default this site)</td></tr>
+    </tbody>
+  </table></div>
+
+  <h2 id="files">Files it writes</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Path</th><th>Written by</th><th>Commit?</th></tr></thead>
+    <tbody>
+      <tr><td><code>accept.json</code></td><td><code>plan</code>, <code>register</code>, <code>learn</code>, <code>tune --apply</code>, <code>wire --decline</code></td><td>yes</td></tr>
+      <tr><td><code>.accept/profile.json</code></td><td><code>scan</code></td><td>no</td></tr>
+      <tr><td><code>.accept/AGENTS.snippet.md</code></td><td><code>plan</code></td><td>no (paste it into <code>AGENTS.md</code>)</td></tr>
+      <tr><td><code>.accept/history.jsonl</code></td><td>every <code>run</code>: one line per run</td><td>no</td></tr>
+      <tr><td><code>.accept/runs/&lt;ts&gt;/</code></td><td><code>run</code>: <code>summary.md</code>, <code>result.json</code>, one log per item</td><td>no</td></tr>
+      <tr><td><code>.accept/last/</code></td><td><code>run</code>: the latest run</td><td>no</td></tr>
+      <tr><td><code>.accept/wire.json</code></td><td><code>wire --apply</code>: the originals, for <code>--undo</code></td><td>no</td></tr>
+      <tr><td><code>.accept/eval-last.json</code></td><td><code>run</code>: the latest evaluator score and notice</td><td>no</td></tr>
+      <tr><td><code>.accept/hook-stamps.json</code></td><td>the hooks' once-a-day stamps</td><td>no</td></tr>
+      <tr><td>deploy scripts, CI files, <code>scripts/accept*</code>, <code>.github/workflows/accept.yml</code>, <code>.gitignore</code></td><td><code>wire --apply</code></td><td>yes</td></tr>
+      <tr><td><code>.git/hooks/pre-push</code></td><td><code>wire --apply</code>, <code>install.sh --hook</code></td><td>never (git does not)</td></tr>
+      <tr><td><code>~/.acceptance-optimizer/</code>, links in <code>~/.local/bin</code></td><td>the one-line installer</td><td>outside your repositories</td></tr>
+    </tbody>
+  </table></div>
+
+  <h2 id="skills">Skills, agent and hooks in Claude Code</h2>
+  <ul>
+    <li><code>/acceptance-optimizer:accept-setup</code>: one-pass adoption with one consent moment (<a href="setup.html">walkthrough</a>).</li>
+    <li><code>/acceptance-optimizer:acceptance</code>: routine runs after setup; Claude also uses it on its own when you ask it to test a change.</li>
+    <li><code>acceptance-evaluator</code>: a read-only subagent that runs <code>accept eval</code>, spot-checks it and reports in at most 15 lines.</li>
+    <li>Hooks: session start, registering new tests, the broad-run reminder and strict mode (<a href="how-it-works.html#hooks">details</a>).</li>
+  </ul>
+</main>
+__FOOTER__
+</body>
+</html>

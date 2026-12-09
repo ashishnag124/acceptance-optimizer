@@ -2,7 +2,9 @@
 """Build the static distribution site (see scripts/build-site.sh for usage).
 
 Output (default dist/site/):
-  index.html 404.html styles.css   pages from site/, placeholders filled in
+  *.html, styles.css, site.js      pages from site/, placeholders filled in; every page gets the
+                                   shared <head> tags (__HEAD__), header and nav (__HEADER__)
+                                   and footer (__FOOTER__)
   install.sh                       the bootstrap (scripts/bootstrap.sh)
   acceptance-optimizer.tgz         the plugin tree under one top-level dir
   acceptance-optimizer.tgz.sha256
@@ -37,7 +39,18 @@ DEFAULT_SITE_URL = "https://acceptance-optimizer.launchpa.dev"
 EXCLUDE_TOP = {".git", "dist", "site", ".accept", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv", "node_modules"}
 EXCLUDE_ANY = {"__pycache__", ".DS_Store"}
 EXCLUDE_FILES = {".claude/settings.local.json"}
-TEXT_SUFFIXES = {".html", ".css", ".txt", ".xml", ".json", ".webmanifest", ".svg"}
+TEXT_SUFFIXES = {".html", ".css", ".js", ".txt", ".xml", ".json", ".webmanifest", ".svg"}
+REPO_URL = "https://github.com/ashishnag124/acceptance-optimizer"
+# The site's navigation, in order: (file, label). Every page in it must exist in site/.
+NAV = [("index.html", "Home"), ("install.html", "Install"), ("how-it-works.html", "How it works"),
+       ("setup.html", "Setup"), ("reference.html", "Reference"), ("faq.html", "FAQ")]
+THEME = "#0a6b4b"
+FAVICON = ("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' "
+           "height='32' rx='7' fill='%230a6b4b'/%3E%3Cpath d='M8 16.5l5 5 11-12' fill='none' stroke='%23fff' "
+           "stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+LOGO = ('<svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true" focusable="false">'
+        '<rect width="32" height="32" rx="7" fill="#0a6b4b"/><path d="M8 16.5l5 5 11-12" fill="none" stroke="#fff" '
+        'stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>')
 
 
 def package_files(root):
@@ -138,6 +151,44 @@ def human(n):
         n /= 1024
 
 
+def page_parts(name, preview):
+    """The shared head tags, header and footer for one page. Links are relative to the site root;
+    404.html is served at any missing path, so its links and assets start with "/" instead."""
+    pre = "/" if name == "404.html" else ""
+    head = [
+        '<meta property="og:type" content="website">',
+        f'<meta name="theme-color" content="{THEME}">',
+        f'<link rel="icon" href="{FAVICON}">',
+        f'<link rel="stylesheet" href="{pre}styles.css">',
+        f'<script src="{pre}site.js" defer></script>',
+    ]
+    if preview:
+        head[1:1] = ['<meta property="og:image" content="__PREVIEW_IMAGE__">',
+                     '<meta name="twitter:card" content="summary_large_image">']
+    def href(page):
+        if not pre:
+            return page
+        return "/" if page == "index.html" else "/" + page
+
+    current = ' aria-current="page"'
+    nav = "\n".join('      <li><a href="%s"%s>%s</a></li>' % (href(page), current if page == name else "", label)
+                    for page, label in NAV)
+    header = ('<a class="skip" href="#main">Skip to content</a>\n'
+              '<header class="site-header">\n  <div class="wrap">\n'
+              f'    <a class="brand" href="{href("index.html")}">{LOGO}<span>acceptance-optimizer</span></a>\n'
+              '    <nav class="site-nav" aria-label="Site">\n    <ul>\n' + nav + '\n    </ul>\n    </nav>\n'
+              '  </div>\n</header>')
+    links = "\n".join(f'      <li><a href="{href(page)}">{label}</a></li>' for page, label in NAV)
+    footer = ('<footer class="site-footer">\n  <div class="wrap">\n    <ul>\n' + links
+              + f'\n      <li><a href="{REPO_URL}">Source on GitHub</a></li>\n'
+              f'      <li><a href="{REPO_URL}/issues">Report a problem</a></li>\n    </ul>\n'
+              '    <p>acceptance-optimizer v__VERSION__, an early preview. MIT licence. Not made by Anthropic; '
+              'Claude Code\'s own plugin documentation is at '
+              '<a href="https://code.claude.com/docs/en/discover-plugins">code.claude.com</a>.</p>\n'
+              '  </div>\n</footer>')
+    return {"__HEAD__": "\n".join(head), "__HEADER__": header, "__FOOTER__": footer}
+
+
 def render(text, subs, preview):
     if not preview:
         # No preview image: drop the og:image tag and the large-card hint that needs it.
@@ -198,12 +249,20 @@ def main(argv=None):
     (out / "install.sh").write_text(boot)
     (out / "install.sh").chmod(0o755)
 
+    for page, _ in NAV:
+        if not (ROOT / "site" / page).is_file():
+            raise SystemExit(f"build-site: site/{page} is in the navigation but missing")
     for src in sorted((ROOT / "site").rglob("*")):
         if not src.is_file() or EXCLUDE_ANY.intersection(src.parts):
             continue
         dest = out / src.relative_to(ROOT / "site")
         dest.parent.mkdir(parents=True, exist_ok=True)
-        if src.suffix in TEXT_SUFFIXES:
+        if src.suffix == ".html":
+            text = src.read_text()
+            for key, value in page_parts(src.name, preview).items():
+                text = text.replace(key, value)
+            dest.write_text(render(text, subs, preview))
+        elif src.suffix in TEXT_SUFFIXES:
             dest.write_text(render(src.read_text(), subs, preview))
         else:
             shutil.copyfile(src, dest)
