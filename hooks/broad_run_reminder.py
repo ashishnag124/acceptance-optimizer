@@ -3,7 +3,8 @@
 starts a broad acceptance run in a project that has accept.json.
 
 It never blocks. It adds one line of context for the agent when the command:
-  - is `accept run --tier full` without --dry-run (meant for promotion);
+  - is `accept run --tier full` without --dry-run (meant for promotion), unless accept.json is still a
+    draft (setup's measured full run);
   - runs the whole Playwright suite (`playwright test` with no file, --grep
     or --last-failed/--only-changed filter);
   - runs the whole Cypress suite (`cypress run` without --spec);
@@ -15,6 +16,7 @@ Anything else, including any internal error, exits 0 with no output.
 
 Set ACCEPT_OPTIMIZER_HOOKS=0 to turn the acceptance-optimizer hooks off.
 """
+import json
 import os
 import re
 import shlex
@@ -114,6 +116,14 @@ def classify(cmd):
     return None
 
 
+def draft(manifest_dir):
+    try:
+        with open(os.path.join(manifest_dir, "accept.json")) as fh:
+            return bool(json.load(fh).get("draft"))
+    except Exception:
+        return False
+
+
 def decide(data):
     if data.get("tool_name") not in ("Bash", "PowerShell"):
         return None
@@ -125,6 +135,8 @@ def decide(data):
         return None
     manifest, project = lib.find_root(data.get("cwd") or os.getcwd())
     if manifest:
+        if note is FULL and draft(manifest):
+            return None  # setup's measured full run (accept-setup runs it while the plan is still a draft)
         return note
     if note is FULL or not project:
         return None  # `accept run` without a plan fails on its own; outside a repository, stay quiet

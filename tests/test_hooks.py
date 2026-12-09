@@ -692,6 +692,13 @@ def test_silent_on_narrow_or_unrelated_commands(tmp_path, command):
     assert bash(tmp, command) == (0, "", "")
 
 
+def test_no_full_run_reminder_while_the_plan_is_a_draft(tmp_path):
+    """accept-setup runs `accept run --tier full` to measure, while accept.json is still a draft."""
+    tmp = project(tmp_path, manifest=dict(MANIFEST, draft=True))
+    assert bash(tmp, "accept run --tier full") == (0, "", "")
+    assert "selects by diff" in context(bash(tmp, "npx playwright test")[1], "PreToolUse")
+
+
 def test_without_manifest_points_at_setup_once_a_day(tmp_path):
     tmp = project(tmp_path, manifest=None)
     note = context(bash(tmp, "npx playwright test")[1], "PreToolUse")
