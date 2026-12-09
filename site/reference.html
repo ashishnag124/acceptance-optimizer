@@ -257,18 +257,18 @@ __HEADER__
   <div class="table-wrap"><table>
     <thead><tr><th>Path</th><th>Written by</th><th>Commit?</th></tr></thead>
     <tbody>
-      <tr><td><code>accept.json</code></td><td><code>plan</code>, <code>register</code>, <code>learn</code>, <code>tune --apply</code>, <code>wire --decline</code></td><td>yes</td></tr>
-      <tr><td><code>.accept/profile.json</code></td><td><code>scan</code></td><td>no</td></tr>
-      <tr><td><code>.accept/AGENTS.snippet.md</code></td><td><code>plan</code></td><td>no (paste it into <code>AGENTS.md</code>)</td></tr>
-      <tr><td><code>.accept/history.jsonl</code></td><td>every <code>run</code>: one line per run</td><td>no</td></tr>
-      <tr><td><code>.accept/runs/&lt;ts&gt;/</code></td><td><code>run</code>: <code>summary.md</code>, <code>result.json</code>, one log per item</td><td>no</td></tr>
-      <tr><td><code>.accept/last/</code></td><td><code>run</code>: the latest run</td><td>no</td></tr>
-      <tr><td><code>.accept/wire.json</code></td><td><code>wire --apply</code>: the originals, for <code>--undo</code></td><td>no</td></tr>
-      <tr><td><code>.accept/eval-last.json</code></td><td><code>run</code>: the latest evaluator score and notice</td><td>no</td></tr>
-      <tr><td><code>.accept/hook-stamps.json</code></td><td>the hooks' once-a-day stamps</td><td>no</td></tr>
-      <tr><td>deploy scripts, CI files, <code>scripts/accept*</code>, <code>.github/workflows/accept.yml</code>, <code>.gitignore</code></td><td><code>wire --apply</code></td><td>yes</td></tr>
-      <tr><td><code>.git/hooks/pre-push</code></td><td><code>wire --apply</code>, <code>install.sh --hook</code></td><td>never (git does not)</td></tr>
-      <tr><td><code>~/.acceptance-optimizer/</code>, links in <code>~/.local/bin</code></td><td>the one-line installer</td><td>outside your repositories</td></tr>
+      <tr><td><code>accept.json</code></td><td data-label="Written by"><code>plan</code>, <code>register</code>, <code>learn</code>, <code>tune --apply</code>, <code>wire --decline</code></td><td data-label="Commit?">yes</td></tr>
+      <tr><td><code>.accept/profile.json</code></td><td data-label="Written by"><code>scan</code></td><td data-label="Commit?">no</td></tr>
+      <tr><td><code>.accept/AGENTS.snippet.md</code></td><td data-label="Written by"><code>plan</code></td><td data-label="Commit?">no (paste it into <code>AGENTS.md</code>)</td></tr>
+      <tr><td><code>.accept/history.jsonl</code></td><td data-label="Written by">every <code>run</code>: one line per run</td><td data-label="Commit?">no</td></tr>
+      <tr><td><code>.accept/runs/&lt;ts&gt;/</code></td><td data-label="Written by"><code>run</code>: <code>summary.md</code>, <code>result.json</code>, one log per item</td><td data-label="Commit?">no</td></tr>
+      <tr><td><code>.accept/last/</code></td><td data-label="Written by"><code>run</code>: the latest run</td><td data-label="Commit?">no</td></tr>
+      <tr><td><code>.accept/wire.json</code></td><td data-label="Written by"><code>wire --apply</code>: the originals, for <code>--undo</code></td><td data-label="Commit?">no</td></tr>
+      <tr><td><code>.accept/eval-last.json</code></td><td data-label="Written by"><code>run</code>: the latest evaluator score and notice</td><td data-label="Commit?">no</td></tr>
+      <tr><td><code>.accept/hook-stamps.json</code></td><td data-label="Written by">the hooks' once-a-day stamps</td><td data-label="Commit?">no</td></tr>
+      <tr><td>deploy scripts, CI files, <code>scripts/accept*</code>, <code>.github/workflows/accept.yml</code>, <code>.gitignore</code></td><td data-label="Written by"><code>wire --apply</code></td><td data-label="Commit?">yes</td></tr>
+      <tr><td><code>.git/hooks/pre-push</code></td><td data-label="Written by"><code>wire --apply</code>, <code>install.sh --hook</code></td><td data-label="Commit?">never (git does not)</td></tr>
+      <tr><td><code>~/.acceptance-optimizer/</code>, links in <code>~/.local/bin</code></td><td data-label="Written by">the one-line installer</td><td data-label="Commit?">outside your repositories</td></tr>
     </tbody>
   </table></div>
 

@@ -4,7 +4,13 @@
    WCAG contrast (light / dark): text on bg 15.7 / 14.9, on surface 17.2 / 13.9, on code 14.4 / 13.2;
    muted on bg 6.7 / 7.3, on surface 7.3 / 6.8, on code 6.2 / 6.4; accent on bg 5.2 / 8.2,
    on surface 5.6 / 7.6, on code 4.7 / 7.2; accent-on on accent 5.8 / 8.5; rule-strong on bg 2.7 / 3.2
-   (decorative only). Controls that show state use --text for their outline (15.7 / 14.9). */
+   (decorative only). Controls that show state use --text for their outline (15.7 / 14.9).
+
+   Spacing: every margin, padding and gap comes from the scale below (--s-1 ... --s-9), so the
+   rhythm is: sections (--section) > a heading above its block (--s-6 / --s-7) > paragraphs (--s-4) >
+   a heading and the block it introduces (--s-3 / --s-4). Breakpoints: phone < 34rem (544px),
+   tablet 34rem to 64rem, desktop >= 64rem; the home page's two-column editorial layout starts at
+   72rem (1152px), where its body column is wide enough for two columns of its own. */
 :root {
   --bg: #F6F2E9;          /* paper */
   --surface: #FFFCF5;     /* lifted paper: the install box */
@@ -21,9 +27,30 @@
   --serif: "Iowan Old Style", Charter, "Bitstream Charter", "Sitka Text", Cambria, Georgia, serif;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
-  --measure: 68ch;
+
+  /* The spacing scale: 4, 8, 12, 16, 24, 32, 48, 64, 96 px. */
+  --s-1: .25rem;
+  --s-2: .5rem;
+  --s-3: .75rem;
+  --s-4: 1rem;
+  --s-5: 1.5rem;
+  --s-6: 2rem;
+  --s-7: 3rem;
+  --s-8: 4rem;
+  --s-9: 6rem;
+
+  --gutter: var(--s-5);    /* page side padding: 24 phone, 32 tablet, 48 desktop */
+  --section: var(--s-8);   /* between home sections and above docs h2: 64, then 96 on desktop */
+  --col-gap: var(--s-6);   /* between columns of a grid: 32, then 48 on desktop */
+  --indent: var(--s-5);    /* where text starts inside lists, code blocks, notes and option lists */
+  --row: var(--s-4);       /* padding inside a ruled row */
+  --rule: 2px;             /* the accent rule on the left of code blocks */
+  --tap: 2.75rem;          /* 44px minimum target */
+  --label-lh: 1.225rem;    /* line height of a small-caps label (.875rem x 1.4) */
+  --measure: 66ch;
   --page: 72rem;
-  --gutter: 1.25rem;
+  --doc: 46rem;            /* the docs reading column */
+  --side: 15rem;           /* label column on the home page, the docs page index, the docs index titles */
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
@@ -53,18 +80,18 @@ body {
   overflow-wrap: break-word;
   -webkit-font-smoothing: antialiased;
 }
-.wrap, .page-head, .flow-wrap { max-width: var(--page); margin: 0 auto; padding: 0 var(--gutter); }
+.wrap, .flow-wrap { max-width: var(--page); margin: 0 auto; padding: 0 var(--gutter); }
 
-h1, h2, h3 { font-family: var(--serif); font-weight: 600; color: var(--text); }
-h1 { font-size: 2.125rem; line-height: 1.12; letter-spacing: -.015em; margin: 0 0 1rem; }
-h2 { font-size: 1.6rem; line-height: 1.2; letter-spacing: -.01em; margin: 3.5rem 0 1rem; }
-h3 { font-size: 1.25rem; line-height: 1.3; margin: 2.25rem 0 .6rem; }
-h2[id], h3[id], section[id] { scroll-margin-top: 1.5rem; }
+h1, h2, h3 { font-family: var(--serif); font-weight: 600; color: var(--text); text-wrap: balance; }
+h1 { font-size: 2.125rem; line-height: 1.12; letter-spacing: -.015em; margin: 0 0 var(--s-4); }
+h2 { font-size: 1.6rem; line-height: 1.2; letter-spacing: -.01em; margin: var(--section) 0 var(--s-4); }
+h3 { font-size: 1.25rem; line-height: 1.3; margin: var(--s-6) 0 var(--s-3); }
+h2[id], h3[id], section[id] { scroll-margin-top: var(--s-5); }
 h2 code, h3 code { font-size: .85em; background: none; padding: 0; }
-p, ul, ol, dl { margin: 0 0 1.1rem; }
+p, ul, ol, dl { margin: 0 0 var(--s-4); }
 p, li, dd { max-width: var(--measure); }
-ul, ol { padding-left: 1.35rem; }
-li { margin-bottom: .45rem; }
+ul, ol { padding-left: var(--indent); }
+li { margin-bottom: var(--s-2); }
 li::marker { color: var(--muted); }
 strong { font-weight: 650; }
 .lead { font-size: 1.1875rem; line-height: 1.6; color: var(--muted); }
@@ -83,7 +110,7 @@ a:hover { text-decoration-thickness: 2px; }
   text-transform: uppercase;
 }
 .label { display: inline-block; color: var(--muted); }
-p.label { display: block; margin: 1.5rem 0 .5rem; }
+p.label { display: block; margin: var(--s-5) 0 var(--s-2); }
 
 /* ------------------------------------------------------------------ code */
 code, pre, kbd { font-family: var(--mono); font-size: max(.88em, .875rem); }
@@ -92,10 +119,10 @@ a code { color: inherit; }
 pre {
   background: var(--code);
   border: 0;
-  border-left: 2px solid var(--accent);
+  border-left: var(--rule) solid var(--accent);
   border-radius: 0;
-  padding: .9rem 1.1rem;
-  margin: 0 0 1.25rem;
+  padding: var(--s-3) var(--s-4) var(--s-3) calc(var(--indent) - var(--rule));
+  margin: 0 0 var(--s-5);
   overflow-x: auto;
   line-height: 1.55;
   max-width: 100%;
@@ -104,18 +131,19 @@ pre code { background: none; padding: 0; overflow-wrap: normal; font-size: 1em; 
 pre.sample { font-size: .875rem; border-left-color: var(--rule-strong); }
 pre.sample code { font-size: 1em; }
 
-/* A command with a copy button: code bg, accent rule on the left, an ink-outline button. */
+/* A command with a copy button: code bg, accent rule on the left, an ink-outline button.
+   The first line of the command and the button share a centre line. */
 .cmd {
   position: relative;
   display: flex;
   align-items: flex-start;
-  gap: .75rem;
-  margin: 0 0 1.25rem;
+  gap: var(--s-3);
+  margin: 0 0 var(--s-5);
   background: var(--code);
-  border-left: 2px solid var(--accent);
-  padding: .5rem .5rem .5rem 0;
+  border-left: var(--rule) solid var(--accent);
+  padding: var(--s-2) var(--s-2) var(--s-2) 0;
 }
-.cmd pre { flex: 1; min-width: 0; margin: 0; border: 0; background: none; padding: .55rem 0 .55rem 1.1rem; }
+.cmd pre { flex: 1; min-width: 0; margin: 0; border: 0; background: none; padding: var(--s-2) 0 var(--s-2) calc(var(--indent) - var(--rule)); }
 .cmd pre code { white-space: pre-wrap; overflow-wrap: break-word; }
 .cmd.keep pre code { white-space: pre; overflow-wrap: normal; }
 /* site.js wraps each word of a command in .tok so a command breaks between words, never inside one,
@@ -128,8 +156,8 @@ pre.sample code { font-size: 1em; }
   background: transparent;
   border: 1px solid var(--text);
   border-radius: 0;
-  padding: 0 1rem;
-  min-height: 2.75rem;
+  padding: 0 var(--s-4);
+  min-height: var(--tap);
   min-width: 5rem;
   cursor: pointer;
 }
@@ -137,31 +165,33 @@ pre.sample code { font-size: 1em; }
 .copy:active { transform: translateY(1px); }
 
 /* ------------------------------------------------------------------ notes */
-.status, .note { border-left: 2px solid var(--warn); padding: .25rem 0 .25rem 1.1rem; margin: 1.5rem 0; }
+.status, .note { border-left: var(--rule) solid var(--warn); padding: var(--s-1) 0 var(--s-1) calc(var(--indent) - var(--rule)); margin: var(--s-5) 0; }
 .status p:last-child, .note p:last-child { margin-bottom: 0; }
 
 /* ------------------------------------------------------------------ header */
-.skip { position: absolute; left: -999px; top: .5rem; background: var(--accent); color: var(--accent-on); padding: .65rem 1rem; z-index: 10; font-weight: 600; }
-.skip:focus { left: .5rem; }
+.skip { position: absolute; left: -999px; top: var(--s-2); background: var(--accent); color: var(--accent-on); padding: var(--s-3) var(--s-4); z-index: 10; font-weight: 600; }
+.skip:focus { left: var(--s-2); }
 
 .site-header { border-bottom: 1px solid var(--text); background: var(--bg); }
 .site-header .wrap {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-  gap: 0 1.5rem; padding-top: .5rem; padding-bottom: .5rem;
+  gap: 0 var(--s-5); padding-top: var(--s-2); padding-bottom: var(--s-2);
 }
 .brand {
-  display: inline-flex; align-items: center; gap: .65rem; min-height: 2.75rem;
+  display: inline-flex; align-items: center; gap: var(--s-3); min-height: var(--tap);
   font: 600 1.1875rem/1 var(--serif); letter-spacing: -.005em;
   color: var(--text); text-decoration: none;
 }
 .mark { flex: none; display: block; color: var(--text); }
 .mark .ink { fill: var(--text); }
 .mark .acc { fill: var(--accent); }
-.site-nav ul { list-style: none; margin: 0 0 0 -.55rem; padding: 0; display: flex; flex-wrap: wrap; gap: 0; }
+/* Desktop: one row; the links' own padding hangs past both ends so the first and last labels line
+   up with the page edges. */
+.site-nav ul { list-style: none; margin: 0 calc(-1 * var(--s-2)); padding: 0; display: flex; gap: 0; }
 .site-nav li { margin: 0; }
 .site-nav a {
-  display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0 .55rem;
-  font-size: .9375rem; color: var(--text); text-decoration: none;
+  display: inline-flex; align-items: center; min-height: var(--tap); padding: 0 var(--s-2);
+  font-size: .9375rem; color: var(--text); text-decoration: none; white-space: nowrap;
 }
 .site-nav a:hover { text-decoration: underline; text-decoration-color: var(--rule-strong); text-underline-offset: .45em; }
 .site-nav a[aria-current="page"] {
@@ -170,43 +200,46 @@ pre.sample code { font-size: 1em; }
 }
 
 /* ------------------------------------------------------------------ docs pages */
-.doc { padding-top: 2.5rem; padding-bottom: 1rem; }
+.doc { padding-top: var(--s-7); padding-bottom: 0; }
+:where(.doc) > * { max-width: var(--doc); }
+.doc > :last-child { margin-bottom: 0; }
 .doc > h1 { max-width: 22ch; }
-.doc > .lead { margin-bottom: 2rem; }
-.doc h2 { border-top: 1px solid var(--text); padding-top: 1.1rem; margin-top: 3.5rem; }
-.doc h3 { margin-top: 2.25rem; }
-.doc section > h3 { border-top: 1px solid var(--border); padding-top: 1.25rem; margin-top: 1.75rem; }
-.doc h2 + h3, .doc h2 + section > h3:first-child { border-top: 0; padding-top: 0; margin-top: 1.25rem; }
+.doc > .lead { margin-bottom: var(--s-6); max-width: min(var(--measure), var(--doc)); }
+.doc h2 { border-top: 1px solid var(--text); padding-top: var(--s-4); margin-top: var(--s-8); }
+.doc section > h3 { border-top: 1px solid var(--border); padding-top: var(--s-5); margin-top: var(--s-6); }
+.doc h2 + h3, .doc h2 + section > h3:first-child { border-top: 0; padding-top: 0; margin-top: var(--s-5); }
 
-.toc { border-top: 1px solid var(--text); padding: .9rem 0 0; margin: 0 0 1rem; }
-.toc::before { content: "On this page"; display: block; font: 600 .875rem/1.4 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: .25rem; }
+.toc { border-top: 1px solid var(--text); padding: var(--s-3) 0 0; margin: 0 0 var(--s-4); }
+.toc::before { content: "On this page"; display: block; font: 600 .875rem/1.4 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: var(--s-1); }
 .toc ul { list-style: none; margin: 0; padding: 0; }
 .toc li { margin: 0; max-width: none; }
-.toc a { display: inline-block; min-height: 2.75rem; padding: .6rem 0 .55rem; color: var(--text); text-decoration-color: var(--rule-strong); line-height: 1.4; }
+.toc a { display: inline-block; min-height: var(--tap); padding: var(--s-3) 0; color: var(--text); text-decoration-color: var(--rule-strong); line-height: 1.4; }
 .toc code { background: none; padding: 0; }
 .toc a:hover { text-decoration-color: var(--accent); }
 
-ol.steps { padding-left: 0; list-style: none; counter-reset: step; }
-ol.steps > li { counter-increment: step; position: relative; padding-left: 2.5rem; margin-bottom: 1rem; }
+/* Hanging markers sit in the first line box of their item, so they share its baseline whatever the
+   fonts: an inline-block as wide as the indent, pulled back into the indent, with no line height. */
+ol.steps { padding-left: var(--indent); list-style: none; counter-reset: step; }
+ol.steps > li { counter-increment: step; margin-bottom: var(--s-4); }
 ol.steps > li::before {
-  content: counter(step); position: absolute; left: 0; top: -.05em;
-  font: 600 1.25rem/1.3 var(--serif); color: var(--accent);
+  content: counter(step); display: inline-block; width: var(--indent); margin-left: calc(-1 * var(--indent));
+  line-height: 0; font: 600 1.25rem/0 var(--serif); color: var(--accent);
 }
 
 /* Option lists: term in mono, description under a hairline indent. */
-dl.opts { margin: .75rem 0 1.25rem; padding-left: 1rem; border-left: 1px solid var(--border); }
-dl.opts dt { font-weight: 600; padding-top: .55rem; }
+dl.opts { margin: var(--s-3) 0 var(--s-5); padding-left: calc(var(--indent) - 1px); border-left: 1px solid var(--border); }
+dl.opts dt { font-weight: 600; padding-top: var(--s-3); }
 dl.opts dt:first-child { padding-top: 0; }
 dl.opts dt code { background: none; padding: 0; font-weight: 600; }
-dl.opts dd { margin: .1rem 0 0; padding: 0 0 .2rem 1.25rem; color: var(--muted); }
+dl.opts dd { margin: 0; padding: 0 0 0 var(--s-5); color: var(--muted); }
 dl.opts dd code { color: var(--text); }
 
 /* Tables: hairline rows, an ink rule under the head, scroll inside their own box. */
-.table-wrap { overflow-x: auto; margin: .5rem 0 1.5rem; border-top: 1px solid var(--text); border-bottom: 1px solid var(--text); -webkit-overflow-scrolling: touch; }
+.table-wrap { overflow-x: auto; margin: var(--s-2) 0 var(--s-5); border-top: 1px solid var(--text); border-bottom: 1px solid var(--text); -webkit-overflow-scrolling: touch; }
 table { border-collapse: collapse; width: 100%; font-size: .9375rem; line-height: 1.5; }
-th, td { text-align: left; padding: .65rem .9rem .65rem 0; border-bottom: 1px solid var(--border); vertical-align: top; }
+th, td { text-align: left; padding: var(--s-3) var(--s-4) var(--s-3) 0; border-bottom: 1px solid var(--border); vertical-align: top; }
 th:last-child, td:last-child { padding-right: 0; }
-thead th { font: 600 .875rem/1.4 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--text); padding-top: .8rem; }
+thead th { font: 600 .875rem/1.4 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--text); }
 tbody tr:last-child td { border-bottom: 0; }
 td code { overflow-wrap: anywhere; }
 td:first-child { min-width: 8.5rem; }
@@ -215,211 +248,258 @@ td.wrap-code code { white-space: normal; }
 
 .downloads li code { font-size: .875rem; }
 
-/* 404 */
-.not-found .mark-large { width: 5rem; height: 5rem; margin: 1rem 0 2rem; }
+/* 404: the mark's drawing starts 5/64 of its box in from the left; pull it back onto the text edge. */
+.not-found .mark-large { width: 5rem; height: 5rem; margin: 0 0 var(--s-6) calc(-5rem * 5 / 64); }
 
 /* ------------------------------------------------------------------ footer */
-.site-footer { border-top: 1px solid var(--text); margin-top: 5rem; padding: 1.25rem 0 3.5rem; color: var(--muted); font-size: .9375rem; }
-.site-footer ul { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 0 1.25rem; margin: 0 0 .75rem; }
+.site-footer { border-top: 1px solid var(--text); margin-top: var(--section); padding: var(--s-4) 0 var(--s-8); color: var(--muted); font-size: .9375rem; }
+.site-footer ul { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 0 var(--s-5); margin: 0 0 var(--s-3); }
 .site-footer li { margin: 0; }
-.site-footer li a { display: inline-flex; align-items: center; min-height: 2.75rem; color: var(--text); text-decoration-color: var(--rule-strong); }
+.site-footer li a { display: inline-flex; align-items: center; min-height: var(--tap); color: var(--text); text-decoration-color: var(--rule-strong); }
 .site-footer li a:hover { text-decoration-color: var(--accent); }
-.site-footer p { margin: 0; }
+.site-footer p { margin: 0; max-width: var(--measure); }
 
 /* ------------------------------------------------------------------ home page */
 .home > section { max-width: var(--page); margin: 0 auto; padding: 0 var(--gutter); }
-.home > section + section { margin-top: 4rem; }
+.home > section + section { margin-top: var(--section); }
+/* A section ends at its last line of text: the gap to the next rule is --section, nothing else. */
+.home > section > :last-child, .hero .wrap > :last-child, .cta .wrap > :last-child { margin-bottom: 0; }
 .home { counter-reset: sec; }
 .home > section > h2 {
   counter-increment: sec;
-  margin: 0 0 1.5rem; padding-top: 1rem;
+  margin: 0 0 var(--s-5); padding-top: var(--s-4);
   border-top: 1px solid var(--text);
 }
 .home > section > h2::before {
   content: "\00a7" counter(sec);
-  display: block; margin-bottom: .5rem;
+  display: block; margin-bottom: var(--s-2);
   font: 600 .875rem/1 var(--sans); letter-spacing: .08em; color: var(--accent);
 }
 
 /* Hero */
-.hero .wrap { padding-top: 3rem; padding-bottom: 1rem; }
-.eyebrow { margin: 0 0 1.1rem; color: var(--accent); }
-.hero h1 { font-size: 2.125rem; line-height: 1.1; max-width: 22ch; margin-bottom: 1.25rem; }
-.hero .lead { max-width: 60ch; margin-bottom: 2.5rem; }
+.hero .wrap { padding-top: var(--s-7); padding-bottom: var(--section); }
+.eyebrow { margin: 0 0 var(--s-4); color: var(--accent); }
+.hero h1 { font-size: 2.125rem; line-height: 1.1; max-width: 22ch; margin-bottom: var(--s-5); }
+.hero .lead { max-width: 60ch; margin-bottom: var(--s-7); }
 /* The install box: a ruled box with its label sitting on the top rule. */
 .hero h2 {
   position: relative; z-index: 1;
-  width: fit-content; margin: 0 0 -.7rem .75rem; padding: 0 .45rem;
+  width: fit-content; margin: 0 0 calc(var(--label-lh) / -2) var(--s-4); padding: 0 var(--s-2);
   background: var(--surface);
   font: 600 .875rem/1.4 var(--sans); letter-spacing: .08em; text-transform: uppercase;
 }
 .hero .cmd, .cta .cmd {
-  max-width: 62rem; background: var(--surface);
+  background: var(--surface);
   border: 1px solid var(--text);
-  padding: .9rem .75rem .75rem 0;
+  padding: var(--s-4) var(--s-3) var(--s-3) 0;
   align-items: center;
 }
-.hero .cmd pre, .cta .cmd pre { font-size: 1rem; padding-left: 1.1rem; }
-.then { font-size: 1rem; color: var(--muted); margin-top: 1rem; }
+.hero .cmd pre, .cta .cmd pre { font-size: 1rem; padding-left: calc(var(--indent) - 1px); }
+.then { font-size: 1rem; color: var(--muted); margin: var(--s-4) 0 var(--s-3); }
 .then strong { color: var(--text); }
+.then code { white-space: nowrap; }
 .hero .small { color: var(--muted); max-width: 66ch; }
 
 /* Proof strip: three columns between two rules, large serif figures, the old value struck through. */
 .stats {
-  list-style: none; padding: 0; margin: 0 0 2rem;
+  list-style: none; padding: 0; margin: 0 0 var(--s-6);
   display: grid; grid-template-columns: 1fr;
   border-top: 1px solid var(--text); border-bottom: 1px solid var(--border);
 }
-.stats li { margin: 0; padding: 1.1rem 0 1.2rem; max-width: none; }
+.stats li { margin: 0; padding: var(--s-4) 0 var(--s-5); max-width: none; }
 .stats li + li { border-top: 1px solid var(--border); }
 .stats strong {
   display: block; font: 600 2.25rem/1.1 var(--serif); letter-spacing: -.01em;
-  font-variant-numeric: oldstyle-nums; color: var(--text); margin-bottom: .35rem;
+  font-variant-numeric: oldstyle-nums; color: var(--text); margin-bottom: var(--s-2);
 }
 .stats .was { font-size: .62em; font-weight: 400; color: var(--muted); margin-right: .15em; }
 .stats .was s { text-decoration-thickness: 1px; }
 .stats span:not(.was) { display: block; color: var(--muted); font-size: .9375rem; }
-#proof ~ p { color: var(--text); }
+.home #proof ~ p { color: var(--text); }
 
-/* Pain quotes: serif italic, between hairlines. */
-.pain { list-style: none; padding: 0; margin: 0 0 1.5rem; border-top: 1px solid var(--border); }
+/* Pain quotes: serif italic, between hairlines, the opening quote hanging in the indent. */
+.pain { list-style: none; padding: 0; margin: 0 0 var(--s-5); border-top: 1px solid var(--border); }
 .pain li {
-  margin: 0; padding: 1rem 0 1rem 2rem; position: relative;
+  margin: 0; padding: var(--row) 0 var(--row) var(--indent); max-width: none;
   border-bottom: 1px solid var(--border);
   font: italic 400 1.1875rem/1.5 var(--serif);
 }
-.pain li::before { content: "\201C"; position: absolute; left: 0; top: .72rem; font: 600 2rem/1 var(--serif); color: var(--accent); font-style: normal; }
+.pain li::before {
+  content: "\201C"; display: inline-block; width: var(--indent); margin-left: calc(-1 * var(--indent));
+  font: normal 600 2rem/0 var(--serif); color: var(--accent); vertical-align: -.25em;
+}
 
-/* Benefit blocks: hairline above, section number, serif title. */
-.benefits { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: 1fr; gap: 0 2.5rem; counter-reset: ben; }
-.benefits li { counter-increment: ben; margin: 0; padding: 1.1rem 0 1.6rem; border-top: 1px solid var(--border); max-width: none; color: var(--muted); }
-.benefits li::before { content: counter(ben, decimal-leading-zero); display: block; font: 600 .875rem/1 var(--sans); letter-spacing: .08em; color: var(--accent); margin-bottom: .6rem; }
-.benefits strong { display: block; font: 600 1.3rem/1.25 var(--serif); color: var(--text); margin-bottom: .4rem; }
+/* Benefit blocks: hairline above, section number, serif title. Rows are separated by the grid's
+   row gap, so the last row ends at its text. */
+.benefits { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: 1fr; gap: var(--s-6) var(--col-gap); counter-reset: ben; }
+.benefits li { counter-increment: ben; margin: 0; padding: var(--row) 0 0; border-top: 1px solid var(--border); max-width: none; color: var(--muted); }
+.benefits li::before { content: counter(ben, decimal-leading-zero); display: block; font: 600 .875rem/1 var(--sans); letter-spacing: .08em; color: var(--accent); margin-bottom: var(--s-3); }
+.benefits strong { display: block; font: 600 1.3rem/1.25 var(--serif); color: var(--text); margin-bottom: var(--s-2); }
 .benefits code { color: var(--text); }
 
-/* Numbered steps. */
-ol.flow { list-style: none; counter-reset: flow; padding: 0; margin: 0 0 1.25rem; display: grid; grid-template-columns: 1fr; gap: 0 2rem; }
+/* Numbered steps: the numeral hangs in the indent on the title's baseline. */
+ol.flow { list-style: none; counter-reset: flow; padding: 0; margin: 0 0 var(--s-5); display: grid; grid-template-columns: 1fr; gap: var(--s-6) var(--col-gap); }
 ol.flow li {
   counter-increment: flow; margin: 0; max-width: none;
-  padding: 1rem 0 1.5rem 3.25rem; position: relative;
+  padding: var(--row) 0 0 var(--s-7);
   border-top: 1px solid var(--border); color: var(--muted);
 }
-ol.flow li::before {
-  content: counter(flow); position: absolute; left: 0; top: .55rem;
-  font: 600 2.5rem/1 var(--serif); color: var(--text); font-variant-numeric: oldstyle-nums;
+ol.flow strong { display: block; font: 600 1.15rem/1.3 var(--serif); color: var(--text); margin-bottom: var(--s-1); }
+ol.flow strong::before {
+  content: counter(flow); display: inline-block; width: var(--s-7); margin-left: calc(-1 * var(--s-7));
+  font: 600 2.5rem/0 var(--serif); color: var(--text); font-variant-numeric: oldstyle-nums;
 }
-ol.flow strong { display: block; font: 600 1.15rem/1.3 var(--serif); color: var(--text); margin-bottom: .3rem; }
 ol.flow code { color: var(--text); }
 .more a, a.more { color: var(--text); text-decoration-color: var(--accent); text-decoration-thickness: 2px; text-underline-offset: .3em; font-weight: 500; }
-.more { margin: .5rem 0 0; }
-.more a { display: inline-flex; align-items: center; min-height: 2.75rem; }
+.more { margin: 0; }
+/* Inline padding makes a 44px target without making the line taller, so the section still ends
+   at the link's text. */
+.more a { padding: var(--s-3) 0; }
 
-/* Before and after: two ruled columns; the after column carries the ink rule. */
-.compare { display: grid; grid-template-columns: 1fr; gap: 1.5rem 2.5rem; margin: 0; }
-.compare h3 { margin: 0 0 .25rem; padding-bottom: .6rem; font-size: 1.25rem; border-bottom: 1px solid var(--border); }
+/* Before and after: two ruled columns; the after column carries the accent rule. */
+.compare { display: grid; grid-template-columns: 1fr; gap: var(--s-6) var(--col-gap); margin: 0; }
+.compare h3 { margin: 0; padding-bottom: var(--s-3); font-size: 1.25rem; border-bottom: 1px solid var(--border); }
 .compare .after h3 { border-bottom: 2px solid var(--accent); }
 .compare .before h3 { color: var(--muted); }
-.compare ul { list-style: none; padding: 0; margin: 0; }
-.compare li { padding: .55rem 0 .55rem 1.5rem; margin: 0; border-bottom: 1px solid var(--border); position: relative; }
-.compare li:last-child { border-bottom: 0; }
-.compare li::before { position: absolute; left: 0; top: .55rem; font-family: var(--mono); font-size: .9375rem; }
 .compare .before li { color: var(--muted); }
-.compare .before li::before { content: "\2013"; color: var(--muted); }
+
+/* Ruled lists on the home page: before/after, trust and fits. One marker, hanging, on the baseline. */
+.compare ul, .home #trust ~ ul, .home #fits ~ ul { list-style: none; padding: 0; margin: 0; }
+.compare li, .home #trust ~ ul li, .home #fits ~ ul li {
+  padding: var(--s-3) 0 var(--s-3) var(--indent); margin: 0; max-width: none;
+  border-bottom: 1px solid var(--border);
+}
+.compare li:last-child, .home #trust ~ ul li:last-child, .home #fits ~ ul li:last-child { border-bottom: 0; padding-bottom: 0; }
+.home #trust ~ ul li:first-child, .home #fits ~ ul li:first-child { padding-top: 0; }
+.compare li::before, .home #trust ~ ul li::before, .home #fits ~ ul li::before {
+  content: "\2013"; display: inline-block; width: var(--indent); margin-left: calc(-1 * var(--indent));
+  line-height: 0; color: var(--muted);
+}
 .compare .after li::before { content: "+"; color: var(--accent); font-weight: 700; }
 
-/* Plain home lists: an en dash marker and hairline separation. */
-#trust ~ ul, #fits ~ ul { list-style: none; padding: 0; margin: 0; }
-#trust ~ ul li, #fits ~ ul li { position: relative; padding: .6rem 0 .6rem 1.5rem; margin: 0; border-bottom: 1px solid var(--border); }
-#trust ~ ul li:first-child, #fits ~ ul li:first-child { padding-top: 0; }
-#trust ~ ul li:first-child::before, #fits ~ ul li:first-child::before { top: 0; }
-#trust ~ ul li:last-child, #fits ~ ul li:last-child { border-bottom: 0; }
-#trust ~ ul li::before, #fits ~ ul li::before { content: "\2013"; position: absolute; left: 0; top: .6rem; color: var(--muted); }
-
-/* Documentation: a ruled index, title on the left, what it covers on the right. */
+/* Documentation: a ruled index, title on the left, what it covers on the right, an arrow at the end
+   of the title line. --row is the row's top padding; the arrow uses it too, so they stay level. */
 .cards { list-style: none; padding: 0; margin: 0; border-top: 1px solid var(--border); }
-.cards li { margin: 0; max-width: none; border-bottom: 1px solid var(--border); }
-.cards a { display: block; padding: 1rem 2rem 1.05rem 0; color: var(--muted); text-decoration: none; position: relative; min-height: 2.75rem; }
-.cards a::after { content: "\2192"; position: absolute; right: .25rem; top: 1rem; color: var(--accent); font-size: 1.1rem; transition: transform .15s; }
-.cards a strong { display: block; margin-bottom: .2rem; font: 600 1.2rem/1.3 var(--serif); color: var(--text); text-decoration: underline; text-decoration-color: transparent; text-decoration-thickness: 2px; text-underline-offset: .25em; }
+.cards li { margin: 0; max-width: none; border-bottom: 1px solid var(--border); --row: var(--s-4); }
+.cards a { display: block; padding: var(--row) var(--s-6) var(--s-4) 0; color: var(--muted); text-decoration: none; position: relative; min-height: var(--tap); }
+.cards a::after { content: "\2192"; position: absolute; right: var(--s-1); top: var(--row); font: 1.1rem/1.56rem var(--sans); color: var(--accent); transition: transform .15s; }
+.cards a strong { display: block; margin-bottom: var(--s-1); font: 600 1.2rem/1.3 var(--serif); color: var(--text); text-decoration: underline; text-decoration-color: transparent; text-decoration-thickness: 2px; text-underline-offset: .25em; }
 .cards a:hover strong { text-decoration-color: var(--accent); }
 .cards a:hover::after { transform: translateX(3px); }
 .cards code { color: var(--text); }
 
-/* The section rule already sits above the first row, so the first row draws no rule of its own. */
-.home > section > h2 + .pain, .home > section > h2 + .cards, .home > section > h2 + .stats,
-.benefits li:first-child, ol.flow li:first-child { border-top: 0; }
-.benefits li:first-child { padding-top: 0; }
-ol.flow li:first-child { padding-top: .2rem; }
-ol.flow li:first-child::before { top: -.25rem; }
-.home > section > h2 + .pain li:first-child { padding-top: .25rem; }
-.home > section > h2 + .pain li:first-child::before { top: .05rem; }
-.home > section > h2 + .cards li:first-child a { padding-top: .1rem; }
-.home > section > h2 + .stats li:first-child { padding-top: .25rem; }
+/* Ruled rows run the full column; the text in them keeps the reading measure. */
+.pain li, .home #trust ~ ul li, .home #fits ~ ul li, .benefits li:last-child:nth-child(odd) { padding-right: max(0rem, 100% - var(--measure)); }
+
+/* The section rule already sits above the first row, so the first row draws no rule of its own
+   and starts level with the section label. */
+.home > section > h2 + .pain, .home > section > h2 + .cards, .home > section > h2 + .stats { border-top: 0; }
+.benefits li:first-child, ol.flow li:first-child { border-top: 0; padding-top: 0; }
+.home > section > h2 + .pain li:first-child { padding-top: 0; }
+.home > section > h2 + .cards li:first-child { --row: 0rem; }
+.home > section > h2 + .stats li:first-child { padding-top: 0; }
 
 /* Closing call to action. */
-.home > section.cta { margin-top: 5rem; padding: 0; max-width: none; border-top: 1px solid var(--text); background: var(--surface); }
-.cta .wrap { padding-top: 2.75rem; padding-bottom: 2.5rem; }
-.cta h2 { margin: 0 0 .75rem; font-size: 1.9rem; max-width: 40ch; }
+.home > section.cta { margin-top: var(--section); padding: 0; max-width: none; border-top: 1px solid var(--text); background: var(--surface); }
+.cta .wrap { padding-top: var(--s-7); padding-bottom: var(--s-7); }
+.cta h2 { margin: 0 0 var(--s-3); font-size: 1.9rem; max-width: 40ch; }
 .cta h2::before { content: none; }
 .home > section.cta > h2 { counter-increment: none; }
-.cta .cmd { background: var(--bg); padding-top: .75rem; }
-.cta p:last-child { margin: 1.25rem 0 0; color: var(--muted); }
+.cta .cmd { background: var(--bg); padding-top: var(--s-3); }
+.cta p:last-child { margin-top: var(--s-5); color: var(--muted); }
 main:has(> .cta:last-child) + .site-footer { margin-top: 0; }
 
-/* ------------------------------------------------------------------ phones */
+/* ------------------------------------------------------------------ phones (< 34rem) */
 @media (max-width: 33.99rem) {
+  /* The header: the name on one row, the six links under it in a ruled 3 x 2 grid. */
+  .site-header .wrap { padding-bottom: 0; }
+  .site-nav { flex: 1 0 100%; border-top: 1px solid var(--border); }
+  .site-nav ul { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; }
+  .site-nav a { padding: 0; }
+
   /* The copy button moves under the command so the command gets the full width. */
-  .cmd { flex-direction: column; align-items: stretch; gap: .25rem; padding: .35rem 0 .75rem; }
-  .cmd pre { padding: .6rem 1rem; }
-  .cmd .copy { align-self: flex-start; margin-left: 1rem; }
-  .hero .cmd, .cta .cmd { padding: .9rem 0 .9rem; align-items: stretch; }
-  .cmd pre { font-size: .875rem; }
-  .hero .cmd pre, .cta .cmd pre { font-size: .875rem; padding: .35rem 1rem .6rem; }
-  .hero .cmd .copy, .cta .cmd .copy { margin-left: 1rem; }
-  .site-nav ul { margin-left: -.5rem; }
-  .site-nav a { padding: 0 .5rem; }
+  .cmd { flex-direction: column; align-items: stretch; gap: var(--s-1); padding: var(--s-2) 0 var(--s-3); }
+  .cmd pre { font-size: .875rem; padding: var(--s-2) var(--s-4) var(--s-2) calc(var(--indent) - var(--rule)); }
+  .cmd .copy { align-self: flex-start; margin-left: calc(var(--indent) - var(--rule)); }
+  .hero .cmd, .cta .cmd { padding: var(--s-4) 0; align-items: stretch; }
+  .hero .cmd pre, .cta .cmd pre { font-size: .875rem; padding: var(--s-1) var(--s-4) var(--s-2) calc(var(--indent) - 1px); }
+  .hero .cmd .copy, .cta .cmd .copy { margin-left: calc(var(--indent) - 1px); }
+
+  /* Footer links: two even columns rather than three ragged rows. */
+  .site-footer ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+  /* Tables stack: one block per row, the first cell as its title, the others under it. Cells of
+     tables whose columns are not term-and-definition carry their column name in data-label. */
+  .table-wrap { overflow: visible; }
+  .table-wrap table, .table-wrap tbody, .table-wrap tr, .table-wrap td { display: block; width: auto; }
+  .table-wrap thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .table-wrap tr { padding: var(--s-3) 0; border-bottom: 1px solid var(--border); }
+  .table-wrap tbody tr:last-child { border-bottom: 0; }
+  .table-wrap td { padding: 0; border: 0; min-width: 0; }
+  .table-wrap td + td { margin-top: var(--s-1); }
+  .table-wrap td:first-child:not([data-label]) { font-weight: 600; }
+  .table-wrap td:first-child code { white-space: normal; }
+  .table-wrap td[data-label]::before {
+    content: attr(data-label); display: block;
+    font: 600 .875rem/1.4 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
+  }
+}
+
+/* ------------------------------------------------------------------ tablet (34rem to 45rem) */
+@media (min-width: 34rem) and (max-width: 44.99rem) {
+  /* The name and six links do not fit one row: links go under the name, spread across the page. */
+  .site-nav { flex: 1 0 100%; border-top: 1px solid var(--border); }
+  .site-nav ul { justify-content: space-between; }
+  .site-header .wrap { padding-bottom: 0; }
 }
 
 /* ------------------------------------------------------------------ wider screens */
 @media (min-width: 40rem) {
-  :root { --gutter: 2rem; }
+  :root { --gutter: var(--s-6); }
   h1 { font-size: 2.75rem; }
   .hero h1 { font-size: 2.75rem; }
-  .doc { padding-top: 3.5rem; }
-  .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .stats li + li { border-top: 0; border-left: 1px solid var(--border); padding-left: 1.5rem; }
-  .stats li { padding-right: 1.25rem; }
-  .benefits { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .compare { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  ol.flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .cards a { padding-left: 15rem; }
-  .benefits li:nth-child(2), ol.flow li:nth-child(2) { border-top: 0; }
-  .benefits li:nth-child(2) { padding-top: 0; }
-  ol.flow li:nth-child(2) { padding-top: .2rem; }
-  ol.flow li:nth-child(2)::before { top: -.25rem; }
-  .stats li + li { padding-top: 1.1rem; }
-  .home > section > h2 + .stats li { padding-top: .25rem; }
-  /* An odd last benefit spans both columns: title on the left, text on the right. */
-  .benefits li:last-child:nth-child(odd) { grid-column: 1 / -1; position: relative; padding-left: calc(50% + 1.25rem); padding-top: 2.4rem; }
-  .benefits li:last-child:nth-child(odd)::before { position: absolute; left: 0; top: 1.1rem; }
-  .benefits li:last-child:nth-child(odd) strong { position: absolute; left: 0; top: 2.45rem; width: calc(50% - 1.25rem); }
-  .cards a strong { position: absolute; left: 0; top: .9rem; width: 13.5rem; margin: 0; }
+  .hero .wrap { padding-top: var(--s-8); }
+  .doc { padding-top: var(--s-8); }
+  /* Tablet: the third figure is two words; give it the room to stay on one line. */
+  .stats { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.25fr); }
+  .stats strong { font-size: 2rem; }
+  .stats li + li { border-top: 0; border-left: 1px solid var(--border); padding-left: var(--s-5); }
+  .stats li { padding-right: var(--s-4); }
+  .home > section > h2 + .stats li { padding-top: 0; }
+  .benefits, .compare, ol.flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .benefits li:nth-child(2), ol.flow li:nth-child(2) { border-top: 0; padding-top: 0; }
+  /* An odd last benefit takes the whole row, laid out like the others. */
+  .benefits li:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .cards a { padding-left: var(--side); }
+  .cards a strong { position: absolute; left: 0; top: var(--row); width: calc(var(--side) - var(--s-5)); margin: 0; }
 }
 @media (min-width: 64rem) {
-  :root { --gutter: 2.5rem; }
-  .hero .wrap { padding-top: 4.5rem; }
+  :root { --gutter: var(--s-7); --section: var(--s-9); --col-gap: var(--s-7); }
   .hero h1 { font-size: 2.875rem; line-height: 1.08; max-width: 30ch; }
   .stats strong { font-size: 2.5rem; }
-  .home > section + section { margin-top: 4.5rem; }
+  .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 
-  /* Editorial sections: the heading sits in a narrow left column under the rule, the body to the right. */
+  /* Docs: the page index floats into a right-hand column beside the sections, ends on the page edge
+     and stays in view. The text column stays in normal flow, so its margins collapse exactly as on
+     a phone and the rhythm is the same at every width. */
+  .doc:has(> .toc) { padding-right: calc(var(--gutter) + var(--side) + var(--s-8)); }
+  .doc:has(> .toc) > .toc {
+    float: right; width: var(--side); margin: var(--s-6) calc(-1 * (var(--side) + var(--s-8))) 0 0;
+    position: sticky; top: var(--s-5);
+    max-height: calc(100vh - var(--s-7)); overflow-y: auto;
+  }
+  .doc:has(> .toc) > .toc a { font-size: .9375rem; }
+}
+@media (min-width: 72rem) {
+  /* Editorial sections: the heading sits in a narrow left column under the rule, the body to the right.
+     Everything in the body column runs to the same right edge; prose keeps its measure. */
   .home > section:not(.hero):not(.cta) {
-    display: grid; grid-template-columns: minmax(0, 15rem) minmax(0, 1fr); column-gap: 4rem;
+    display: grid; grid-template-columns: minmax(0, var(--side)) minmax(0, 1fr); column-gap: var(--s-8);
     position: relative;
   }
   .home > section:not(.hero):not(.cta)::before {
     content: ""; grid-column: 1 / -1; grid-row: 1; border-top: 1px solid var(--text);
-    margin-bottom: 1.25rem;
+    margin-bottom: var(--s-4);
   }
   .home > section:not(.hero):not(.cta) > * { grid-column: 2; }
   .home > section:not(.hero):not(.cta) > h2 {
@@ -427,32 +507,13 @@ main:has(> .cta:last-child) + .site-footer { margin-top: 0; }
     border-top: 0; padding-top: 0; margin: 0; font-size: 1.6rem;
   }
   .home > section:not(.hero):not(.cta) > :nth-child(2) { grid-row: 2; }
-  .home > section > h2 + .pain li:first-child::before { top: 0; }
-  .home > section > h2 + .cards li:first-child a strong, .home > section > h2 + .cards li:first-child a::after { top: .1rem; }
-  /* The proof strip spans the page directly under the hero, as wide as the install box, like a table
-     between two rules; the story that explains it follows in the editorial columns. */
-  .home > section:not(.hero):not(.cta):has(> .stats)::before { content: none; }
-  .home > section:not(.hero):not(.cta):has(> .stats) > .stats { grid-column: 1 / -1; grid-row: 1; margin: 0 0 4rem; border-top: 1px solid var(--text); }
-  .home > section:not(.hero):not(.cta):has(> .stats) > .stats li { padding-top: 1.1rem; }
-  .home > section:not(.hero):not(.cta):has(> .stats) > h2 { grid-row: 2 / span 30; border-top: 0; }
-  .home > section:not(.hero):not(.cta):has(> .stats) > .stats + * { grid-row: 2; }
-  #proof ~ p, #pain ~ p { font-size: 1.0625rem; }
-  ol.flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-
-  /* Docs: the page index moves to a right-hand column and stays in view. */
-  .doc:has(> .toc) { display: grid; grid-template-columns: minmax(0, 46rem) minmax(0, 15rem); column-gap: 4.5rem; align-items: start; }
-  .doc:has(> .toc) > * { grid-column: 1; }
-  .doc:has(> .toc) > .toc {
-    grid-column: 2; grid-row: 1 / span 400;
-    position: sticky; top: 1.5rem; margin: .6rem 0 0;
-    max-height: calc(100vh - 3rem); overflow-y: auto;
-  }
-  .doc:has(> .toc) > .toc a { font-size: .9375rem; padding: .6rem 0 .55rem; min-height: 2.75rem; }
-  /* Grid items do not collapse margins, so the vertical rhythm is restated here. */
-  .doc:has(> .toc) > h2 { margin-top: 2.5rem; }
-  .doc:has(> .toc) > h3 { margin-top: 1.25rem; }
-  .doc:has(> .toc) > section > h3 { margin-top: .75rem; }
-  .doc:has(> .toc) > .lead { margin-bottom: 1rem; }
+  /* The proof strip spans the page directly under the hero, like a table between two rules; the
+     story that explains it follows under its own section rule, as every other section does. */
+  .home > section:not(.hero):not(.cta):has(> .stats)::before { grid-row: 2; }
+  .home > section:not(.hero):not(.cta):has(> .stats) > .stats { grid-column: 1 / -1; grid-row: 1; margin: 0 0 var(--section); border-top: 1px solid var(--text); }
+  .home > section:not(.hero):not(.cta):has(> .stats) > .stats li { padding-top: var(--s-4); }
+  .home > section:not(.hero):not(.cta):has(> .stats) > h2 { grid-row: 3 / span 30; }
+  .home > section:not(.hero):not(.cta):has(> .stats) > .stats + * { grid-row: 3; }
 }
 @media (prefers-reduced-motion: no-preference) {
   html { scroll-behavior: smooth; }

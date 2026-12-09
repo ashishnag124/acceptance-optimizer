@@ -38,11 +38,11 @@ __HEADER__
   <div class="table-wrap"><table>
     <thead><tr><th>Tier</th><th>What goes in it</th><th>When it runs</th></tr></thead>
     <tbody>
-      <tr><td>gate</td><td>Unit tests, lint, a build: cheap and local</td><td>First, on every run</td></tr>
-      <tr><td>smoke</td><td>2–4 scripted checks of the core path; nothing that starts a model</td><td>Every run, after the gate</td></tr>
-      <tr><td>change</td><td>Most acceptance tests, each mapped to the source paths it covers</td><td>Only when the change touches those paths; all of them in a full run</td></tr>
-      <tr><td>full</td><td>Items worth running only before a promotion</td><td><code>accept run --tier full</code></td></tr>
-      <tr><td>scheduled</td><td>Slow checks such as long waits on a vendor's timer</td><td><code>accept run --tier scheduled</code>, from a scheduled CI job</td></tr>
+      <tr><td>gate</td><td data-label="What goes in it">Unit tests, lint, a build: cheap and local</td><td data-label="When it runs">First, on every run</td></tr>
+      <tr><td>smoke</td><td data-label="What goes in it">2–4 scripted checks of the core path; nothing that starts a model</td><td data-label="When it runs">Every run, after the gate</td></tr>
+      <tr><td>change</td><td data-label="What goes in it">Most acceptance tests, each mapped to the source paths it covers</td><td data-label="When it runs">Only when the change touches those paths; all of them in a full run</td></tr>
+      <tr><td>full</td><td data-label="What goes in it">Items worth running only before a promotion</td><td data-label="When it runs"><code>accept run --tier full</code></td></tr>
+      <tr><td>scheduled</td><td data-label="What goes in it">Slow checks such as long waits on a vendor's timer</td><td data-label="When it runs"><code>accept run --tier scheduled</code>, from a scheduled CI job</td></tr>
     </tbody>
   </table></div>
   <p>A routine run (<code>accept run</code>, tier <code>changed</code>) is gate, then smoke, then the selected change-tier items in parallel. A full run is everything except the scheduled tier.</p>
@@ -102,8 +102,8 @@ __HEADER__
   <div class="table-wrap"><table>
     <thead><tr><th>Commit</th><th>Keep out of git</th></tr></thead>
     <tbody>
-      <tr><td><code>accept.json</code>, the plan; the deploy scripts and CI files <code>accept wire</code> edited; what it installed (<code>scripts/accept</code>, <code>accept-eval</code>, <code>accept-wire</code>, <code>.github/workflows/accept.yml</code>)</td>
-          <td class="wrap-code"><code>.accept/</code>: the profile, run logs, <code>history.jsonl</code>, <code>last/</code>, <code>wire.json</code> and its backups, the hooks' once-a-day stamps. <code>accept wire --apply</code> adds it to <code>.gitignore</code>.</td></tr>
+      <tr><td data-label="Commit"><code>accept.json</code>, the plan; the deploy scripts and CI files <code>accept wire</code> edited; what it installed (<code>scripts/accept</code>, <code>accept-eval</code>, <code>accept-wire</code>, <code>.github/workflows/accept.yml</code>)</td>
+          <td class="wrap-code" data-label="Keep out of git"><code>.accept/</code>: the profile, run logs, <code>history.jsonl</code>, <code>last/</code>, <code>wire.json</code> and its backups, the hooks' once-a-day stamps. <code>accept wire --apply</code> adds it to <code>.gitignore</code>.</td></tr>
     </tbody>
   </table></div>
   <p>The pre-push hook lives in <code>.git/hooks/</code>, which git never commits. Keep <code>.accept/history.jsonl</code> between CI runs only if you want budget checks or <code>accept eval</code> in CI.</p>

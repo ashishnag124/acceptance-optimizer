@@ -714,3 +714,25 @@ def test_bootstrap_registers_the_claude_plugin(server, tmp_path):
     assert code == 0 and "Uninstalled the Claude Code plugin" in out and "Removed the acceptance-optimizer marketplace" in out
     p = subprocess.run(["claude", "plugin", "list"], capture_output=True, text=True, env=env, timeout=120)
     assert "acceptance-optimizer@acceptance-optimizer" not in p.stdout
+
+
+SPACING_SCALE = {"--s-1": ".25rem", "--s-2": ".5rem", "--s-3": ".75rem", "--s-4": "1rem", "--s-5": "1.5rem",
+                 "--s-6": "2rem", "--s-7": "3rem", "--s-8": "4rem", "--s-9": "6rem"}
+
+
+def test_css_spacing_comes_from_the_scale(site):
+    """Every margin, padding and gap uses the spacing scale (custom properties defined once in :root),
+    so the site keeps one rhythm. Allowed besides var(...): 0, 1px/2px hairline offsets in calc(),
+    and em values, which are typographic (inline code padding) rather than layout."""
+    css = (site / "styles.css").read_text()
+    root = re.search(r":root\s*\{(.*?)\}", css, re.S).group(1)
+    for var, value in SPACING_SCALE.items():
+        assert re.search(re.escape(var) + r":\s*" + re.escape(value) + ";", root), var
+    body = css.replace(root, "")
+    body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+    bad = []
+    for prop, value in re.findall(r"(?<![\w-])((?:margin|padding|gap|row-gap|column-gap)(?:-[a-z]+)?)\s*:\s*([^;}]+)", body):
+        literals = re.findall(r"(?<![\w.-])-?\d*\.?\d+(?:px|rem)\b", value)
+        if any(float(re.sub(r"[a-z]+$", "", v)) != 0 for v in literals) and "calc(" not in value:
+            bad.append(f"{prop}: {value.strip()}")
+    assert not bad, "off-scale spacing literals: " + "; ".join(bad)
