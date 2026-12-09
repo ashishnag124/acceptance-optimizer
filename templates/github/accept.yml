@@ -1,0 +1,70 @@
+# acceptkit workflow template. Copy to .github/workflows/accept.yml.
+# Assumes bin/accept and bin/accept-eval were copied to scripts/ (install.sh does this).
+#
+# No `paths:` filter on purpose. A required check whose workflow is skipped by a
+# path filter never reports and stays "Pending", which blocks the merge. These
+# jobs always run; they stay cheap because `check` only reads files and the
+# gate tier is typecheck and unit tests.
+#
+# Budget checks in `accept check` read .accept/history.jsonl. A fresh CI checkout
+# has no history, so in CI the check enforces the manifest rules (untracked
+# acceptance tests, evals in gate/smoke) and budgets only if you provide history.
+
+name: accept
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 4 * * *"   # daily; runs the scheduled tier and the optional eval
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    # Make this job a required status check.
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/accept check
+
+  gate:
+    # The free tier: typecheck and unit tests as listed in accept.json.
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Add your toolchain setup here (setup-node, setup-python, dependency install).
+      - run: python3 scripts/accept run --tier gate
+
+  # Deploy belongs here, after gate, in your own deploy job. After the deploy:
+  #   python3 scripts/accept run --no-gate
+  # runs smoke plus the items the change needs against the deployed target.
+  # Before a promotion to production:
+  #   python3 scripts/accept run --tier full
+
+  scheduled:
+    # Slow vendor checks that are too slow for every change.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Add toolchain setup and the secrets your scheduled items need here.
+      - run: python3 scripts/accept run --tier scheduled
+
+  # Optional: report time and tokens saved and the score out of 10.
+  # Needs run history, so it is only useful where .accept/ persists between runs
+  # (a self-hosted runner, or history you restore). Delete this job if not.
+  eval:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Writes the markdown report to the job summary; fails if a final score is below 6
+      # or there is no score (for example, no history). A provisional score (too little
+      # data) does not fail; add --strict to fail on it too. Definitions: docs/evaluation.md.
+      - run: python3 scripts/accept eval --md "$GITHUB_STEP_SUMMARY" --min-score 6

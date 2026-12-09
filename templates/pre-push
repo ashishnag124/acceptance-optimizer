@@ -1,0 +1,20 @@
+#!/bin/sh
+# acceptkit pre-push hook: runs `accept check` before every push.
+# Install: copy to .git/hooks/pre-push and make it executable (install.sh does this).
+# Skip once with `git push --no-verify`. CI runs the same check and is the hard gate.
+root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+cd "$root" || exit 0
+[ -f accept.json ] || exit 0            # project not set up yet: nothing to check
+
+if [ -n "$ACCEPT" ]; then set -- $ACCEPT
+elif [ -x scripts/accept ]; then set -- scripts/accept
+elif command -v accept >/dev/null 2>&1; then set -- accept
+else
+  echo "acceptkit pre-push: accept not found (set ACCEPT, or install scripts/accept); skipping check" >&2
+  exit 0
+fi
+
+"$@" check || {
+  echo "acceptkit pre-push: accept check failed; fix accept.json or push with --no-verify" >&2
+  exit 1
+}

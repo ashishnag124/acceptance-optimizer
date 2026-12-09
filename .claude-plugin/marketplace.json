@@ -1,0 +1,14 @@
+{
+  "name": "acceptkit",
+  "description": "Marketplace for the acceptkit plugin.",
+  "owner": {
+    "name": "acceptkit contributors"
+  },
+  "plugins": [
+    {
+      "name": "acceptkit",
+      "source": "./",
+      "description": "Acceptance testing fitted to the project: diff-based selection, budgets, and a savings report."
+    }
+  ]
+}

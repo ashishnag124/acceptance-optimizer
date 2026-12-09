@@ -1,0 +1,878 @@
+#!/usr/bin/env python3
+"""accept-eval - what acceptkit saves, and whether quality held.
+
+Reads accept.json, .accept/history.jsonl, .accept/runs/<ts>/ and
+.accept/profile.json. Spends no model tokens. Definitions, the baseline
+method and the scoring rubric are in docs/evaluation.md.
+
+  accept eval                     short report (time, tokens, quality, score)
+  accept eval --json              full structured result
+  accept eval --since 30          only the last 30 runs (or --since 2026-11-01)
+  accept eval --md report.md      also write a markdown report
+  accept eval --min-score 6       exit 1 if a final score is below 6 (for CI; --strict: provisional too)
+"""
+import argparse, copy, datetime, json, statistics, subprocess, sys
+from pathlib import Path
+
+VERSION = 1
+WEIGHTS = {"time": 0.25, "cost": 0.20, "quality": 0.30, "reliability": 0.15, "hygiene": 0.10}
+FULL_SAVING = 0.90          # a saving of 90% or more earns the full time/cost sub-score
+FULL_EVERY = 20             # routine runs allowed since the last full run before quality is docked
+FULL_MAX_DAYS = 30          # days allowed since the last full run (while routine runs continue)
+MIN_ROUTINE = 3             # routine runs needed before time/cost savings are scored
+MIN_RUNS_QUALITY = 3        # runs needed before quality is scored
+MIN_EXEC_RELIABILITY = 10   # item executions needed before signal reliability is scored
+RECENT = 20                 # executions per item used for the median duration/cost
+EXECUTED = ("pass", "fail", "inconclusive")
+NR = "not recorded"
+
+
+# ---------------------------------------------------------------- loading
+
+def find_root(start=None):
+    start = Path(start or Path.cwd()).resolve()
+    try:
+        out = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=start, capture_output=True, text=True)
+        if out.returncode == 0 and out.stdout.strip():
+            return Path(out.stdout.strip())
+    except OSError:
+        pass
+    for d in [start, *start.parents]:
+        if (d / "accept.json").exists() or (d / ".accept").is_dir():
+            return d
+    return start
+
+
+def num(x):
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        return None
+    return float(x)
+
+
+def tokens_of(r):
+    a, b = num(r.get("tokens_in")), num(r.get("tokens_out"))
+    if a is None and b is None:
+        return None
+    return (a or 0.0) + (b or 0.0)
+
+
+def parse_ts(ts):
+    for fmt in ("%Y%m%dT%H%M%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
+        try:
+            return datetime.datetime.strptime(str(ts)[:19 if "-" in str(ts) else 15], fmt)
+        except (ValueError, TypeError):
+            continue
+    return None
+
+
+def file_size(p):
+    try:
+        return float(p.stat().st_size) if p.is_file() else None
+    except OSError:
+        return None
+
+
+def norm_item(r, rundir):
+    if not isinstance(r, dict) or not r.get("id"):
+        return None
+    iid = str(r["id"])
+    lb = num(r.get("log_bytes"))
+    if lb is None and rundir is not None:
+        lb = file_size(rundir / f"{iid}.log")
+    return {"id": iid, "outcome": str(r.get("outcome") or "").lower(), "s": num(r.get("s")),
+            "usd": num(r.get("usd")), "tokens": tokens_of(r), "log_bytes": lb,
+            "why": " ".join(str(r.get(k) or "") for k in ("why", "reason")).strip(),
+            "tier": r.get("tier"), "kind": r.get("kind")}
+
+
+def norm_row(raw, idx, root):
+    ts = str(raw.get("ts") or "")
+    rundir = (root / ".accept" / "runs" / ts) if ts else None
+    items = [x for x in (norm_item(r, rundir) for r in (raw.get("items") or [])) if x]
+    usd = num(raw.get("usd"))
+    if usd is None and items and all(i["usd"] is not None for i in items):
+        usd = sum(i["usd"] for i in items)
+    sb = num(raw.get("summary_bytes"))
+    if sb is None and rundir is not None:
+        sb = file_size(rundir / "summary.md")
+    sbs = raw.get("skipped_by_selection")
+    return {"idx": idx, "ts": ts, "dt": parse_ts(ts), "tier": str(raw.get("tier") or "custom"),
+            "wall_s": num(raw.get("wall_s")), "usd": usd, "tokens": tokens_of(raw), "summary_bytes": sb,
+            "skipped_by_selection": [str(x) for x in sbs] if isinstance(sbs, list) else None,
+            "changed_files": num(raw.get("changed_files")), "git_head": raw.get("git_head") or None,
+            "has_token_fields": "tokens_in" in raw or any(isinstance(r, dict) and "tokens_in" in r for r in raw.get("items") or []),
+            "items": items}
+
+
+def load(root):
+    notes = []
+    manifest = None
+    mf = root / "accept.json"
+    if mf.exists():
+        try:
+            manifest = json.loads(mf.read_text())
+            if not isinstance(manifest, dict):
+                manifest, _ = None, notes.append("accept.json is not an object; ignored")
+        except ValueError as e:
+            notes.append(f"accept.json is not valid JSON ({e}); ignored")
+    else:
+        notes.append("no accept.json; item list taken from history")
+    rows, bad = [], 0
+    hf = root / ".accept" / "history.jsonl"
+    if hf.exists():
+        for line in hf.read_text(errors="ignore").splitlines():
+            if not line.strip():
+                continue
+            try:
+                raw = json.loads(line)
+            except ValueError:
+                bad += 1
+                continue
+            if isinstance(raw, dict):
+                rows.append(norm_row(raw, len(rows), root))
+            else:
+                bad += 1
+    if bad:
+        notes.append(f"{bad} unreadable history line(s) skipped")
+    profile = None
+    pf = root / ".accept" / "profile.json"
+    if pf.exists():
+        try:
+            profile = json.loads(pf.read_text())
+        except ValueError:
+            notes.append("profile.json unreadable; acceptance-file tracking not checked")
+    return manifest, rows, profile, notes
+
+
+def window(rows, since):
+    """Return (rows in window, description)."""
+    if since is None:
+        return rows, "all runs"
+    s = str(since).strip()
+    if s.isdigit():
+        n = int(s)
+        return (rows[-n:] if n > 0 else []), f"last {n} runs"
+    d = parse_ts(s.replace(" ", "T"))
+    if d is None:
+        raise SystemExit(f"accept-eval: --since takes a number of runs or an ISO date, not {since!r}")
+    return [r for r in rows if r["dt"] is not None and r["dt"] >= d], f"runs since {d.date().isoformat()}"
+
+
+# ---------------------------------------------------------------- analysis helpers
+
+def med(xs):
+    xs = [x for x in xs if x is not None]
+    return statistics.median(xs) if xs else None
+
+
+def item_catalog(manifest, rows):
+    """{id: {tier, kind, budget_s, max_usd}} from the manifest, else from history."""
+    cat = {}
+    if manifest and isinstance(manifest.get("items"), list):
+        for it in manifest["items"]:
+            if isinstance(it, dict) and it.get("id"):
+                cat[str(it["id"])] = {"tier": it.get("tier", "change"), "kind": it.get("kind", "scripted"),
+                                      "budget_s": num(it.get("budget_s")), "max_usd": num(it.get("max_usd")),
+                                      "cmd": str(it.get("cmd") or "")}
+        return cat, True
+    for r in rows:
+        for i in r["items"]:
+            c = cat.setdefault(i["id"], {"tier": None, "kind": "scripted", "budget_s": None, "max_usd": None, "cmd": ""})
+            if i["tier"]:
+                c["tier"] = i["tier"]
+            if i["kind"]:
+                c["kind"] = i["kind"]
+            if c["tier"] is None and r["tier"] == "scheduled":
+                c["tier"] = "scheduled"
+    for c in cat.values():
+        c["tier"] = c["tier"] or "change"
+    return cat, False
+
+
+def executions(rows):
+    ex = {}
+    for r in rows:
+        for i in r["items"]:
+            if i["outcome"] in EXECUTED:
+                ex.setdefault(i["id"], []).append((r, i))
+    return ex
+
+
+def fail_fast(i):
+    w = i["why"].lower()
+    return i["outcome"] == "skipped" and ("gate" in w or "smoke" in w)
+
+
+def r2(x, n=2):
+    return None if x is None else round(x, n)
+
+
+# ---------------------------------------------------------------- time
+
+def time_saving(routine, base_items, med_s, manifest_base):
+    known = {i: med_s[i] for i in base_items if med_s.get(i) is not None}
+    unmeasured = sorted(i for i in base_items if med_s.get(i) is None)
+    B = sum(known.values()) if known else None
+    runs = [r for r in routine if r["wall_s"] is not None]
+    out = {"routine_runs": len(routine), "runs_with_wall": len(runs),
+           "baseline_estimated_s": r2(B, 1), "baseline_items": len(base_items),
+           "baseline_items_measured": len(known), "baseline_items_unmeasured": unmeasured,
+           "baseline_is_lower_bound": bool(unmeasured)}
+    walls = [r["wall_s"] for r in runs]
+    out["actual_median_s"] = r2(med(walls), 1)
+    out["actual_total_s"] = r2(sum(walls), 1) if runs else None
+    if B is not None and runs:
+        saved = [B - w for w in walls]
+        src = {"selection": 0.0, "fail_fast": 0.0, "other_not_run": 0.0, "duration_variance": 0.0, "parallelism": 0.0}
+        for r in runs:
+            seen = {i["id"]: i for i in r["items"]}
+            ex = [i for i in r["items"] if i["outcome"] in EXECUTED]
+            for bid, m in known.items():
+                it = seen.get(bid)
+                if it is not None and it["outcome"] in EXECUTED:
+                    src["duration_variance"] += m - (it["s"] or 0.0)
+                elif it is not None and fail_fast(it):
+                    src["fail_fast"] += m
+                elif it is not None:
+                    src["other_not_run"] += m   # skipped for another reason (e.g. usage limit)
+                else:
+                    src["selection"] += m       # not in the run at all: tier or path selection
+            # executed items outside the baseline set (e.g. no longer in the manifest) add time, not saving
+            src["duration_variance"] -= sum((i["s"] or 0.0) for i in ex if i["id"] not in known)
+            src["parallelism"] += sum((i["s"] or 0.0) for i in ex) - r["wall_s"]
+        out.update(estimated={"per_run_median_saved_s": r2(med(saved), 1), "total_saved_s": r2(sum(saved), 1),
+                              "total_baseline_s": r2(B * len(runs), 1),
+                              "pct": r2(sum(saved) / (B * len(runs)), 4) if B > 0 else None,
+                              "sources_s": {k: r2(v, 1) for k, v in src.items()}})
+    mb = num((manifest_base or {}).get("wall_s"))
+    if mb is not None and runs:
+        saved = [mb - w for w in walls]
+        out["measured_baseline"] = {"baseline_s": mb, "per_run_median_saved_s": r2(med(saved), 1),
+                                    "total_saved_s": r2(sum(saved), 1),
+                                    "pct": r2(sum(saved) / (mb * len(runs)), 4) if mb > 0 else None}
+    return out
+
+
+# ---------------------------------------------------------------- tokens and dollars
+
+def spend_saving(routine, base_items, cat, ex, manifest_base):
+    evals = [i for i in base_items if cat.get(i, {}).get("kind") == "eval"]
+    med_usd = {i: med([x["usd"] for _, x in ex.get(i, [])[-RECENT:]]) for i in base_items}
+    out = {"eval_items": evals, "eval_items_never_run": sorted(i for i in evals if not ex.get(i))}
+    known_usd = [med_usd[i] for i in base_items if med_usd[i] is not None]
+    B_usd = sum(known_usd) if known_usd else None
+    out["baseline_usd_per_run"] = r2(B_usd, 4)
+    out["baseline_usd_is_lower_bound"] = any(med_usd[i] is None for i in evals)
+    usd_runs = [r["usd"] for r in routine]
+    out["usd_status"] = "measured" if routine and all(u is not None for u in usd_runs) else NR
+    if out["usd_status"] == "measured":
+        out["actual_usd_median"] = r2(med(usd_runs), 4)
+        out["actual_usd_total"] = r2(sum(usd_runs), 4)
+        if B_usd is not None:
+            tot = B_usd * len(routine)
+            out["estimated"] = {"total_saved_usd": r2(tot - sum(usd_runs), 4), "total_baseline_usd": r2(tot, 4),
+                                "pct": r2((tot - sum(usd_runs)) / tot, 4) if tot > 0 else None}
+    # zero-cost evals: cost probably not captured
+    out["evals_recording_zero_usd"] = sorted(i for i in evals if ex.get(i) and med_usd[i] == 0)
+    # tokens. Contract with the run writer: tokens_in/tokens_out are null when an item reported no token
+    # counts ("not recorded"), a number when it did. A run in which no eval executed spent no model tokens
+    # (scripted items start no model), which is a measurement of 0 if the row has token fields at all
+    # (rows from before token recording have none).
+    med_tok = {i: med([x["tokens"] for _, x in ex.get(i, [])[-RECENT:]]) for i in evals}
+    tok_known = bool(evals) and all(med_tok[i] is not None for i in evals)
+    # An inconclusive eval whose log held neither tokens nor cost never got a model result (a usage limit,
+    # or killed before its result): it counts as 0 tokens, as it already counts as $0, and is listed.
+    run_tok, no_result = [], []
+    for r in routine:
+        ev = [i for i in r["items"] if i["outcome"] in EXECUTED and cat.get(i["id"], {}).get("kind") == "eval"]
+        if ev:
+            vals = []
+            for i in ev:
+                if i["tokens"] is None and i["outcome"] == "inconclusive" and not i["usd"] and r["has_token_fields"]:
+                    no_result.append(f"{i['id']}@{r['ts']}")
+                    vals.append(0.0)
+                else:
+                    vals.append(i["tokens"])
+            run_tok.append(sum(vals) if all(v is not None for v in vals) else None)
+        else:
+            run_tok.append(0.0 if r["has_token_fields"] else None)
+    out["tokens_unrecorded_runs"] = [r["ts"] for r, t in zip(routine, run_tok) if t is None]
+    out["tokens_zero_no_result"] = no_result
+    if routine and all(t is not None for t in run_tok):
+        out["tokens_status"] = "measured"
+        out["actual_tokens_total"] = sum(run_tok)
+        out["actual_tokens_median"] = med(run_tok)
+        if tok_known:
+            B_tok = sum(med_tok[i] for i in evals)
+            out["baseline_tokens_per_run"] = B_tok
+            out["estimated_tokens_saved_total"] = B_tok * len(routine) - sum(run_tok)
+    else:
+        out["tokens_status"] = NR
+    mb = manifest_base or {}
+    m_usd, m_tok = num(mb.get("usd")), num(mb.get("tokens"))
+    if m_tok is not None and m_tok <= 0:
+        m_tok = None  # 0 or negative means "not measured" (see docs/evaluation.md)
+    if m_usd is not None and out["usd_status"] == "measured" and routine:
+        tot = m_usd * len(routine)
+        out["measured_baseline"] = {"usd_per_run": m_usd, "total_saved_usd": r2(tot - sum(usd_runs), 4),
+                                    "pct": r2((tot - sum(usd_runs)) / tot, 4) if tot > 0 else None}
+    if m_tok is not None and out["tokens_status"] == "measured":
+        out.setdefault("measured_baseline", {})
+        out["measured_baseline"].update(tokens_per_run=m_tok,
+                                        total_saved_tokens=m_tok * len(routine) - out["actual_tokens_total"])
+    return out
+
+
+def context_saving(routine, base_items, ex):
+    """Agent-context bytes avoided: summary.md instead of logs. Bytes measured, tokens estimated (bytes/4)."""
+    med_log = {i: med([x["log_bytes"] for _, x in ex.get(i, [])[-RECENT:]]) for i in base_items}
+    n, summ, run_logs, all_logs = 0, 0.0, 0.0, 0.0
+    for r in routine:
+        exd = [i for i in r["items"] if i["outcome"] in EXECUTED]
+        if r["summary_bytes"] is None or not exd or any(i["log_bytes"] is None for i in exd):
+            continue
+        n += 1
+        lb = sum(i["log_bytes"] for i in exd)
+        summ += r["summary_bytes"]
+        run_logs += lb
+        ran = {i["id"] for i in exd}
+        all_logs += lb + sum(med_log[i] or 0.0 for i in base_items if i not in ran)
+    if not n:
+        return {"status": NR, "runs_with_data": 0, "routine_runs": len(routine)}
+    return {"status": "estimated (bytes measured, tokens = bytes/4)", "runs_with_data": n, "routine_runs": len(routine),
+            "summary_bytes_total": summ, "run_logs_bytes_total": run_logs, "all_item_logs_bytes_total": r2(all_logs, 0),
+            "summary_tokens_per_run_est": round(summ / n / 4), "run_logs_tokens_per_run_est": round(run_logs / n / 4),
+            "all_logs_tokens_per_run_est": round(all_logs / n / 4),
+            "saved_tokens_vs_run_logs_est": round((run_logs - summ) / 4),
+            "saved_tokens_vs_all_logs_est": round((all_logs - summ) / 4)}
+
+
+# ---------------------------------------------------------------- quality
+
+def find_escapes(rows, cat):
+    """A fail of change-tier item X in a full/scheduled run F counts as an escape when:
+    X passed in its last execution L before F, and some changed-tier run strictly between L and F
+    left X out by selection and recorded no failing item (so it would have let the change through)."""
+    esc = []
+    for F in rows:
+        if F["tier"] not in ("full", "scheduled"):
+            continue
+        for it in F["items"]:
+            x = it["id"]
+            if it["outcome"] != "fail" or cat.get(x, {}).get("tier") != "change":
+                continue
+            prev = [r for r in rows[:F["idx"]] if any(i["id"] == x and i["outcome"] in EXECUTED for i in r["items"])]
+            if not prev:
+                continue
+            L = prev[-1]
+            if next(i for i in L["items"] if i["id"] == x)["outcome"] != "pass":
+                continue
+            skippers = []
+            for r in rows[L["idx"] + 1:F["idx"]]:
+                if r["tier"] != "changed" or any(i["outcome"] == "fail" for i in r["items"]):
+                    continue
+                if r["skipped_by_selection"] is not None:
+                    left_out = x in r["skipped_by_selection"]
+                else:  # old rows: a change-tier item absent from the run was not selected
+                    left_out = all(i["id"] != x for i in r["items"])
+                if left_out:
+                    skippers.append(r["ts"])
+            if skippers:
+                esc.append({"item": x, "failed_in": F["ts"], "tier": F["tier"], "last_pass": L["ts"],
+                            "skipped_in": skippers})
+    return esc
+
+
+def flaky_items(rows):
+    """Pass and fail at the same git_head, counting full/scheduled runs only: routine runs at one head
+    often differ by uncommitted edits (the fail-then-fix loop), which is not flakiness."""
+    seen, heads = {}, 0
+    for r in rows:
+        if not r["git_head"] or r["tier"] not in ("full", "scheduled"):
+            continue
+        heads += 1
+        for i in r["items"]:
+            if i["outcome"] in ("pass", "fail"):
+                seen.setdefault((i["id"], r["git_head"]), set()).add(i["outcome"])
+    if not heads:
+        return None
+    return sorted({k[0] for k, v in seen.items() if v == {"pass", "fail"}})
+
+
+def tracked_share(profile, cat):
+    if not profile or not isinstance(profile.get("acceptance"), list):
+        return None, [], 0
+    files = [t.get("file") for t in profile["acceptance"] if isinstance(t, dict) and t.get("file")]
+    if not files:
+        return None, [], 0
+    cmds = " ".join(c["cmd"] for c in cat.values())
+    untracked = [f for f in files if f not in cmds and str(Path(f).parent) not in cmds.split()]
+    return (len(files) - len(untracked)) / len(files), untracked, len(files)
+
+
+def quality(rows, win, cat, ex, profile, manifest):
+    q = {}
+    esc_all = find_escapes(rows, cat)
+    in_win = {r["ts"] for r in win}
+    q["escapes"] = [e for e in esc_all if e["failed_in"] in in_win]
+    wex = executions(win)
+    n_exec = sum(len(v) for v in wex.values())
+    n_inc = sum(1 for v in wex.values() for _, i in v if i["outcome"] == "inconclusive")
+    q["executions"] = n_exec
+    q["inconclusive"] = n_inc
+    q["inconclusive_rate"] = r2(n_inc / n_exec, 4) if n_exec else None
+    q["never_run"] = sorted(i for i in cat if not ex.get(i))
+    q["no_verdict"] = sorted(i for i in cat if ex.get(i) and all(x["outcome"] == "inconclusive" for _, x in ex[i]))
+    fl = flaky_items(win)
+    q["flaky"] = fl if fl is not None else NR
+    fulls = [r for r in rows if r["tier"] == "full"]
+    q["full_runs_total"] = len(fulls)
+    if fulls:
+        last = fulls[-1]
+        q["last_full"] = last["ts"]
+        q["routine_runs_since_full"] = sum(1 for r in rows[last["idx"] + 1:] if r["tier"] == "changed")
+        now = next((r["dt"] for r in reversed(rows) if r["dt"]), None)
+        q["days_since_full"] = r2((now - last["dt"]).total_seconds() / 86400, 1) if now and last["dt"] else None
+    else:
+        q["last_full"] = None
+        q["routine_runs_since_full"] = sum(1 for r in rows if r["tier"] == "changed")
+        q["days_since_full"] = None
+    share, untracked, nfiles = tracked_share(profile, cat)
+    q["tracked_share"] = r2(share, 4)
+    q["untracked_files"] = untracked
+    q["acceptance_files"] = nfiles
+    q["evals_in_gate_smoke"] = sorted(i for i, c in cat.items() if c["kind"] == "eval" and c["tier"] in ("gate", "smoke"))
+    over = []
+    for iid, c in cat.items():
+        execs = ex.get(iid, [])
+        secs = [x["s"] for _, x in execs[-5:] if x["s"] is not None]
+        if c["budget_s"] and secs and statistics.median(secs) > c["budget_s"] * 1.1:
+            over.append({"item": iid, "what": f"median {statistics.median(secs):.0f}s > budget_s {c['budget_s']:.0f}"})
+        wusd = [x["usd"] for _, x in wex.get(iid, []) if x["usd"] is not None]
+        if c["max_usd"] and wusd and max(wusd) > c["max_usd"]:
+            over.append({"item": iid, "what": f"a run cost ${max(wusd):.2f} > max_usd {c['max_usd']:g}"})
+    b = (manifest or {}).get("budgets") or {}
+    for tier, key, field in (("changed", "routine_s", "wall_s"), ("full", "full_s", "wall_s"), ("full", "full_usd", "usd")):
+        vals = [r[field] for r in win if r["tier"] == tier and r[field] is not None][-5:]
+        lim = num(b.get(key))
+        if lim and vals and statistics.median(vals) > lim * 1.1:
+            over.append({"item": f"{tier} runs", "what": f"median {statistics.median(vals):g} > budgets.{key} {lim:g}"})
+    q["budget_overruns"] = over
+    q["items_without_budget"] = sorted(i for i, c in cat.items() if not c["budget_s"] and c["tier"] != "gate")
+    q["draft"] = bool((manifest or {}).get("draft"))
+    return q
+
+
+# ---------------------------------------------------------------- scoring
+
+def clamp(x, lo=0.0, hi=10.0):
+    return max(lo, min(hi, x))
+
+
+def build_facts(t, c, q, rows, win, cat):
+    routine = t["routine_runs"]
+    f = {"n_rows": len(rows), "n_window": len(win), "n_items": len(cat)}
+    pcts = [x["pct"] for x in (t.get("estimated"), t.get("measured_baseline")) if x and x.get("pct") is not None]
+    if routine < MIN_ROUTINE:
+        f["time"] = {"status": "insufficient", "why": f"{routine} routine runs (< {MIN_ROUTINE})"}
+    elif not pcts or (t.get("estimated") and not t.get("measured_baseline")
+                      and t["baseline_items_measured"] * 2 < t["baseline_items"]):
+        f["time"] = {"status": "insufficient", "why": f"baseline: {t['baseline_items_measured']}/{t['baseline_items']} items measured"}
+    else:
+        f["time"] = {"status": "ok", "pct": min(pcts)}
+    cp = [x["pct"] for x in (c.get("estimated"), c.get("measured_baseline")) if x and x.get("pct") is not None]
+    if not c["eval_items"] and not cp:
+        f["cost"] = {"status": "na", "why": "no eval items and no measured baseline cost"}
+    elif routine < MIN_ROUTINE:
+        f["cost"] = {"status": "insufficient", "why": f"{routine} routine runs (< {MIN_ROUTINE})"}
+    elif c["usd_status"] != "measured":
+        f["cost"] = {"status": "insufficient", "why": "routine runs do not record usd"}
+    elif not cp:
+        why = "evals record $0 (cost not captured?)" if c["evals_recording_zero_usd"] else "no eval cost measured yet"
+        f["cost"] = {"status": "insufficient", "why": why}
+    else:
+        f["cost"] = {"status": "ok", "pct": min(cp)}
+    f["quality"] = {"status": "ok" if len(rows) >= MIN_RUNS_QUALITY else "insufficient",
+                    "why": f"{len(rows)} runs (< {MIN_RUNS_QUALITY})",
+                    "escapes": len(q["escapes"]), "has_full": q["full_runs_total"] > 0,
+                    "since_full": q["routine_runs_since_full"], "days": q["days_since_full"],
+                    "tracked": q["tracked_share"]}
+    f["reliability"] = {"status": "ok" if q["executions"] >= MIN_EXEC_RELIABILITY else "insufficient",
+                        "why": f"{q['executions']} item executions (< {MIN_EXEC_RELIABILITY})",
+                        "inc_rate": q["inconclusive_rate"] or 0.0,
+                        "flaky": len(q["flaky"]) if isinstance(q["flaky"], list) else 0,
+                        "no_verdict": len(q["no_verdict"])}
+    nb = [i for i, x in cat.items() if x["tier"] != "gate"]
+    f["hygiene"] = {"status": "ok" if cat else "insufficient", "why": "no items",
+                    "evals_fast": len(q["evals_in_gate_smoke"]), "overruns": len(q["budget_overruns"]),
+                    "no_budget_share": (len(q["items_without_budget"]) / len(nb)) if nb else 0.0, "draft": q["draft"]}
+    return f
+
+
+def score(f):
+    subs, caps = {}, []
+    t = f["time"]
+    if t["status"] == "ok":
+        v = clamp(10 * t["pct"] / FULL_SAVING)
+        subs["time"] = (v, f"saving {t['pct']:.1%} (conservative of available baselines); 10 at >= {FULL_SAVING:.0%}")
+    c = f["cost"]
+    if c["status"] == "ok":
+        v = clamp(10 * c["pct"] / FULL_SAVING)
+        subs["cost"] = (v, f"test-run $ saving {c['pct']:.1%}; 10 at >= {FULL_SAVING:.0%}")
+    q = f["quality"]
+    if q["status"] == "ok":
+        v, parts = 10.0, []
+        if q["escapes"]:
+            v -= 4 * q["escapes"]
+            parts.append(f"-4 x {q['escapes']} escape(s)")
+        if not q["has_full"]:
+            v = min(v, 2.0)
+            parts.append("no full run ever: max 2")
+        else:
+            if q["since_full"] > 2 * FULL_EVERY:
+                v -= 4
+                parts.append(f"-4: {q['since_full']} routine runs since full (> {2 * FULL_EVERY})")
+            elif q["since_full"] > FULL_EVERY:
+                v -= 2
+                parts.append(f"-2: {q['since_full']} routine runs since full (> {FULL_EVERY})")
+            if q["days"] is not None and q["days"] > FULL_MAX_DAYS and q["since_full"] > 0:
+                v -= 2
+                parts.append(f"-2: last full {q['days']:g} days ago (> {FULL_MAX_DAYS})")
+        if q["tracked"] is not None and q["tracked"] < 1:
+            v -= 4 * (1 - q["tracked"])
+            parts.append(f"-{4 * (1 - q['tracked']):.1f}: {q['tracked']:.0%} of acceptance files tracked")
+        subs["quality"] = (clamp(v), "10 " + (" ".join(parts) if parts else "(no deductions)"))
+    r = f["reliability"]
+    if r["status"] == "ok":
+        v = 10 - 20 * r["inc_rate"] - 2 * r["flaky"] - 2 * r["no_verdict"]
+        subs["reliability"] = (clamp(v), f"10 - 20 x {r['inc_rate']:.3f} inconclusive - 2 x {r['flaky']} flaky"
+                                         f" - 2 x {r['no_verdict']} no-verdict")
+    h = f["hygiene"]
+    if h["status"] == "ok":
+        v = 10 - 3 * h["evals_fast"] - min(4, h["overruns"]) - 2 * h["no_budget_share"] - (1 if h["draft"] else 0)
+        subs["hygiene"] = (clamp(v), f"10 - 3 x {h['evals_fast']} evals in gate/smoke - min(4, {h['overruns']}) overruns"
+                                     f" - 2 x {h['no_budget_share']:.2f} share without budget_s - {1 if h['draft'] else 0} draft")
+    status = {k: ("ok" if k in subs else f[k]["status"]) for k in WEIGHTS}
+    provisional = [k for k, s in status.items() if s == "insufficient"]
+    if f["n_rows"] == 0 or not subs:
+        return {"total": None, "status": "insufficient data", "subs": subs, "sub_status": status,
+                "caps": [], "provisional": True, "provisional_reasons": provisional}
+    wsum = sum(WEIGHTS[k] for k in subs)
+    raw = sum(WEIGHTS[k] * v for k, (v, _) in subs.items()) / wsum
+    if q["status"] == "ok":
+        if q["escapes"]:
+            caps.append((4.0, f"{q['escapes']} escape(s) in window"))
+        if not q["has_full"]:
+            caps.append((5.0, "no full run in history"))
+        elif q["since_full"] > 2 * FULL_EVERY:
+            caps.append((6.0, f"{q['since_full']} routine runs since the last full run"))
+        caps.append((subs["quality"][0] + 3, "quality sub-score + 3"))
+    else:
+        caps.append((5.0, "quality not yet measurable"))
+    cap = min(caps, key=lambda x: x[0]) if caps else None
+    total = min(raw, cap[0]) if cap else raw
+    return {"total": round(total, 1), "raw_weighted": round(raw, 2), "weights_used": round(wsum, 2),
+            "status": "provisional" if provisional else "final", "provisional": bool(provisional),
+            "provisional_reasons": provisional, "subs": subs, "sub_status": status,
+            "caps": [{"cap": round(v, 1), "why": w} for v, w in caps],
+            "binding_cap": ({"cap": round(cap[0], 1), "why": cap[1]} if cap and cap[0] < raw else None)}
+
+
+def actions(f, q, c, routine, cat):
+    base = score(f)["total"]
+    out = []
+
+    def gain(mod):
+        g = copy.deepcopy(f)
+        mod(g)
+        t = score(g)["total"]
+        return None if (t is None or base is None) else round(t - base, 1)
+
+    for e in q["escapes"][:3]:
+        out.append((gain(lambda g: g["quality"].update(escapes=g["quality"]["escapes"] - 1)),
+                    f"{e['item']}: escaped (failed in {e['tier']} {e['failed_in']}, skipped in {len(e['skipped_in'])} routine run(s)). "
+                    "Add a path rule for the files those runs changed. Gain applies once that run is outside the --since window."))
+    if not q["full_runs_total"] or q["routine_runs_since_full"] > FULL_EVERY or (
+            q["days_since_full"] or 0) > FULL_MAX_DAYS and q["routine_runs_since_full"]:
+        out.append((gain(lambda g: g["quality"].update(has_full=True, since_full=0, days=0)),
+                    "run `accept run --tier full` (no recent full run)"))
+    for iid in q["no_verdict"][:2]:
+        out.append((gain(lambda g: g["reliability"].update(no_verdict=g["reliability"]["no_verdict"] - 1)),
+                    f"{iid}: never produced a verdict. Open its last log, fix or remove it."))
+    if isinstance(q["flaky"], list):
+        for iid in q["flaky"][:2]:
+            out.append((gain(lambda g: g["reliability"].update(flaky=g["reliability"]["flaky"] - 1)),
+                        f"{iid}: passed and failed at the same commit. Make it deterministic."))
+    if q["inconclusive_rate"] and q["inconclusive_rate"] > 0.05:
+        out.append((gain(lambda g: g["reliability"].update(inc_rate=0.0)),
+                    f"cut inconclusive results ({q['inconclusive_rate']:.0%} of executions): usage limits, turn caps, eval timeouts"))
+    for iid in q["evals_in_gate_smoke"][:2]:
+        out.append((gain(lambda g: g["hygiene"].update(evals_fast=g["hygiene"]["evals_fast"] - 1)),
+                    f"{iid}: eval in gate/smoke. Move it to the change or full tier."))
+    for o in q["budget_overruns"][:2]:
+        out.append((gain(lambda g: g["hygiene"].update(overruns=g["hygiene"]["overruns"] - 1)),
+                    f"{o['item']}: over budget ({o['what']}). Speed it up or demote it."))
+    for fpath in q["untracked_files"][:2]:
+        n = max(1, q["acceptance_files"])
+        out.append((gain(lambda g: g["quality"].update(tracked=min(1.0, (g["quality"]["tracked"] or 0) + 1 / n))),
+                    f"{fpath}: acceptance file not in accept.json. Add it with a tier and paths."))
+    if q["items_without_budget"]:
+        out.append((gain(lambda g: g["hygiene"].update(no_budget_share=0.0)),
+                    f"set budget_s on {len(q['items_without_budget'])} item(s) (`accept audit` suggests values): "
+                    + ", ".join(q["items_without_budget"][:3])))
+    if q["draft"]:
+        out.append((gain(lambda g: g["hygiene"].update(draft=False)), "review accept.json and remove \"draft\": true"))
+    # largest routine eval spender: what if it ran half as often (assumption stated)
+    if f["cost"]["status"] == "ok" and c.get("estimated"):
+        spend = {}
+        for r in routine:
+            for i in r["items"]:
+                if i["outcome"] in EXECUTED and cat.get(i["id"], {}).get("kind") == "eval" and i["usd"]:
+                    spend[i["id"]] = spend.get(i["id"], 0.0) + i["usd"]
+        if spend:
+            iid, usd = max(spend.items(), key=lambda kv: kv[1])
+            tb = c["estimated"]["total_baseline_usd"]
+            if tb:
+                newp = (c["estimated"]["total_saved_usd"] + usd / 2) / tb
+                mb = c.get("measured_baseline") or {}
+                if mb.get("usd_per_run"):
+                    newp = min(newp, (mb["total_saved_usd"] + usd / 2) / (mb["usd_per_run"] * len(routine)))
+                out.append((gain(lambda g: g["cost"].update(pct=newp)),
+                            f"{iid}: ${usd:.2f} in routine runs. Narrow its paths to agent-facing code "
+                            "(gain assumes it then runs half as often)"))
+    for iid in q["never_run"][:2]:
+        tier = cat.get(iid, {}).get("tier", "?")
+        out.append((0.0, f"{iid}: never run. Run `accept run --tier {'changed' if tier == 'change' else tier}` "
+                         f"or `--items {iid}` once to measure it (no score change; fills a gap in the baseline)"))
+    for k in ("time", "cost", "reliability", "quality"):
+        if f[k]["status"] == "insufficient":
+            out.append((None, f"collect more runs: {k} has insufficient data ({f[k]['why']})"))
+    pos = sorted([a for a in out if a[0] is not None and a[0] > 0], key=lambda a: -a[0])
+    rest = [a for a in out if a[0] is None] + [a for a in out if a[0] is not None and a[0] <= 0]
+    return [{"gain": g, "action": a} for g, a in (pos + rest)[:3]]
+
+
+# ---------------------------------------------------------------- driver
+
+def evaluate(root, since=None):
+    manifest, rows, profile, notes = load(root)
+    win, wdesc = window(rows, since)
+    cat, from_manifest = item_catalog(manifest, rows)
+    ex_all = executions(rows)
+    med_s = {i: med([x["s"] for _, x in ex_all.get(i, [])[-RECENT:]]) for i in cat}
+    base_items = sorted(i for i, c in cat.items() if c["tier"] != "scheduled")
+    routine = [r for r in win if r["tier"] == "changed"]
+    mbase = manifest.get("baseline") if isinstance((manifest or {}).get("baseline"), dict) else None
+    t = time_saving(routine, base_items, med_s, mbase)
+    c = spend_saving(routine, base_items, cat, ex_all, mbase)
+    ctx = context_saving(routine, base_items, ex_all)
+    q = quality(rows, win, cat, ex_all, profile, manifest)
+    f = build_facts(t, c, q, rows, win, cat)
+    s = score(f)
+    acts = actions(f, q, c, routine, cat)
+    tiers = {}
+    for r in win:
+        tiers[r["tier"]] = tiers.get(r["tier"], 0) + 1
+    other = {k: {"runs": n, "wall_s": r2(sum(r["wall_s"] or 0 for r in win if r["tier"] == k), 1),
+                 "usd": r2(sum(r["usd"] or 0 for r in win if r["tier"] == k), 4)}
+             for k, n in tiers.items() if k != "changed"}
+    anomalies = []
+    if c["evals_recording_zero_usd"]:
+        anomalies.append({"kind": "eval_zero_usd", "items": c["evals_recording_zero_usd"],
+                          "check": "eval cost may not be captured; check the item prints total_cost_usd"})
+    for iid in q["no_verdict"]:
+        last = ex_all[iid][-1][0]
+        anomalies.append({"kind": "no_verdict", "items": [iid], "check": f".accept/runs/{last['ts']}/{iid}.log"})
+    for e in q["escapes"]:
+        anomalies.append({"kind": "escape", "items": [e["item"]], "check": f".accept/runs/{e['failed_in']}/{e['item']}.log"})
+    if t.get("estimated") and t["estimated"]["sources_s"]["parallelism"] < -max(5.0, 0.05 * (t["actual_total_s"] or 0)):
+        anomalies.append({"kind": "negative_parallelism", "items": [],
+                          "check": "wall clock exceeds the sum of item seconds; runner overhead or lock spacing"})
+    if q["routine_runs_since_full"] and not q["full_runs_total"]:
+        anomalies.append({"kind": "no_full_run", "items": [], "check": "history has routine runs but no full run"})
+    sub_out = {}
+    for k in WEIGHTS:
+        if k in s["subs"]:
+            v, inputs = s["subs"][k]
+            sub_out[k] = {"score": round(v, 1), "weight": WEIGHTS[k], "status": "ok", "inputs": inputs}
+        else:
+            st = s["sub_status"][k]
+            sub_out[k] = {"score": None, "weight": WEIGHTS[k],
+                          "status": "not applicable" if st == "na" else "insufficient data", "inputs": f[k].get("why", "")}
+    return {"version": VERSION, "root": str(root), "window": wdesc, "runs_total": len(rows), "runs_in_window": len(win),
+            "runs_by_tier": tiers, "first_ts": win[0]["ts"] if win else None, "last_ts": win[-1]["ts"] if win else None,
+            "item_source": "accept.json" if from_manifest else "history", "notes": notes,
+            "time": t, "test_run_spend": c, "agent_context": ctx, "other_runs": other, "quality": q,
+            "score": {"total": s["total"], "out_of": 10, "status": s["status"],
+                      "provisional_reasons": s["provisional_reasons"], "raw_weighted": s.get("raw_weighted"),
+                      "weights_used": s.get("weights_used"), "caps": s["caps"], "binding_cap": s.get("binding_cap"),
+                      "subs": sub_out},
+            "actions": acts, "anomalies": anomalies}
+
+
+# ---------------------------------------------------------------- rendering
+
+def fs(x):
+    if x is None:
+        return NR
+    a = abs(x)
+    return f"{x / 3600:.1f}h" if a >= 36000 else f"{x / 60:.1f}m" if a >= 600 else f"{x:.0f}s"
+
+
+def fu(x):
+    return NR if x is None else f"${x:.2f}"
+
+
+def ft(x):
+    if x is None:
+        return NR
+    a = abs(x)
+    return f"{x / 1e6:.1f}M" if a >= 1e6 else f"{x / 1e3:.1f}k" if a >= 1e3 else f"{x:.0f}"
+
+
+def fp(x):
+    return "n/a" if x is None else f"{x:.1%}"
+
+
+def report(res):
+    L = []
+    sc = res["score"]
+    tiers = ", ".join(f"{n} {k}" for k, n in sorted(res["runs_by_tier"].items()))
+    L.append(f"accept eval: {res['runs_in_window']} runs ({res['window']}: {tiers or 'none'})"
+             + (f" {res['first_ts']}..{res['last_ts']}" if res["first_ts"] else ""))
+    if sc["total"] is None:
+        L.append("SCORE: insufficient data (no scorable history)")
+    else:
+        flag = f"  PROVISIONAL: insufficient data for {', '.join(sc['provisional_reasons'])}" if sc["provisional_reasons"] else ""
+        L.append(f"SCORE {sc['total']:.1f}/10{flag}")
+        if sc["binding_cap"]:
+            L.append(f"  capped at {sc['binding_cap']['cap']:.1f}: {sc['binding_cap']['why']} (weighted {sc['raw_weighted']:.1f})")
+    for k, v in sc["subs"].items():
+        val = f"{v['score']:4.1f}" if v["score"] is not None else ("n/a " if v["status"] == "not applicable" else "  ? ")
+        L.append(f"  {k:11} {val} x{v['weight']:.2f}  {v['inputs'] if v['score'] is not None else v['status'] + ': ' + v['inputs']}")
+    t = res["time"]
+    L.append(f"TIME (changed-tier runs: {t['routine_runs']})")
+    lb = f", lower bound: {len(t['baseline_items_unmeasured'])} unmeasured" if t["baseline_is_lower_bound"] else ""
+    L.append(f"  baseline estimated from history (serial, every non-scheduled item; {t['baseline_items_measured']}/"
+             f"{t['baseline_items']} items measured{lb}): {fs(t['baseline_estimated_s'])}/run")
+    L.append(f"  actual median {fs(t['actual_median_s'])}/run")
+    e = t.get("estimated")
+    if e:
+        L.append(f"  saved vs estimate: median {fs(e['per_run_median_saved_s'])}/run, total {fs(e['total_saved_s'])} ({fp(e['pct'])})")
+        s = e["sources_s"]
+        L.append(f"  sources (total): selection {fs(s['selection'])}, parallelism {fs(s['parallelism'])}, fail-fast "
+                 f"{fs(s['fail_fast'])}, other not run {fs(s['other_not_run'])}, duration variance {fs(s['duration_variance'])}")
+    m = t.get("measured_baseline")
+    if m:
+        L.append(f"  saved vs manifest baseline (measured, {fs(m['baseline_s'])}/run): median "
+                 f"{fs(m['per_run_median_saved_s'])}/run, total {fs(m['total_saved_s'])} ({fp(m['pct'])})")
+    if res["other_runs"]:
+        L.append("  not in the comparison: " + ", ".join(f"{v['runs']} {k} ({fs(v['wall_s'])}, {fu(v['usd'])})"
+                                                       for k, v in sorted(res["other_runs"].items())))
+    c = res["test_run_spend"]
+    L.append("TOKENS/$ (a) test-run model spend, eval items")
+    if c["usd_status"] == "measured":
+        lbu = " (lower bound: unmeasured evals)" if c["baseline_usd_is_lower_bound"] else ""
+        est = c.get("estimated")
+        L.append(f"  usd measured: baseline {fu(c['baseline_usd_per_run'])}/run{lbu}, actual median {fu(c['actual_usd_median'])}/run"
+                 + (f", saved {fu(est['total_saved_usd'])} ({fp(est['pct'])})" if est else ""))
+        if c.get("measured_baseline", {}).get("usd_per_run") is not None:
+            mb = c["measured_baseline"]
+            L.append(f"  vs manifest baseline (measured, {fu(mb['usd_per_run'])}/run): saved {fu(mb['total_saved_usd'])} ({fp(mb['pct'])})")
+    else:
+        L.append(f"  usd: {NR}")
+    if c["tokens_status"] == "measured":
+        sv = c.get("estimated_tokens_saved_total")
+        L.append(f"  tokens measured: actual {ft(c['actual_tokens_total'])} total; saved "
+                 + (ft(sv) if sv is not None else f"{NR} (baseline evals lack token counts)"))
+    else:
+        miss = c.get("tokens_unrecorded_runs") or []
+        L.append(f"  tokens: {NR}" + (f" ({len(miss)} of {res['time']['routine_runs']} routine runs lack eval token"
+                                      f" counts, e.g. {miss[0]})" if miss else ""))
+    if c.get("tokens_zero_no_result"):
+        L.append(f"  (counted as 0 tokens, no model result in log: {', '.join(c['tokens_zero_no_result'][:3])})")
+    x = res["agent_context"]
+    L.append("TOKENS (b) agent context: summary.md instead of logs (ESTIMATE, bytes/4)")
+    if x["status"] == NR:
+        L.append(f"  {NR} (no summary/log byte counts)")
+    else:
+        L.append(f"  per run ~{ft(x['summary_tokens_per_run_est'])} read vs ~{ft(x['run_logs_tokens_per_run_est'])} (this run's logs)"
+                 f" / ~{ft(x['all_logs_tokens_per_run_est'])} (every item's log); saved in total ~{ft(x['saved_tokens_vs_run_logs_est'])}"
+                 f" / ~{ft(x['saved_tokens_vs_all_logs_est'])} over {x['runs_with_data']} runs")
+    q = res["quality"]
+    fl = q["flaky"] if isinstance(q["flaky"], list) else None
+    L.append("QUALITY")
+    L.append(f"  escapes {len(q['escapes'])}" + (f" ({', '.join(e['item'] for e in q['escapes'])})" if q["escapes"] else "")
+             + f" | inconclusive {fp(q['inconclusive_rate'])} of {q['executions']} | no verdict: {', '.join(q['no_verdict']) or 'none'}"
+             + f" | flaky: {(', '.join(fl) or 'none') if fl is not None else NR + ' (no git_head)'}")
+    full = (f"last full {q['last_full']}, {q['routine_runs_since_full']} routine runs since"
+            + (f", {q['days_since_full']:g}d before the latest run" if q["days_since_full"] is not None else "")) if q["last_full"] else "NO full run"
+    tr = f"{q['tracked_share']:.0%}" if q["tracked_share"] is not None else "n/a (no profile.json)"
+    L.append(f"  {full} | acceptance files tracked {tr} | evals in gate/smoke: {', '.join(q['evals_in_gate_smoke']) or 'none'}"
+             f" | budget overruns {len(q['budget_overruns'])}")
+    if q["never_run"]:
+        L.append(f"  never run: {', '.join(q['never_run'][:6])}")
+    if res["anomalies"]:
+        L.append("CHECK: " + "; ".join(f"{a['kind']} {','.join(a['items'])} -> {a['check']}".replace("  ", " ") for a in res["anomalies"][:4]))
+    L.append("ACTIONS")
+    for i, a in enumerate(res["actions"], 1):
+        g = f"+{a['gain']:.1f}" if a["gain"] is not None else "gain unknown"
+        L.append(f"  {i}. ({g}) {a['action']}")
+    if not res["actions"]:
+        L.append("  none")
+    for n in res["notes"]:
+        L.append(f"note: {n}")
+    return "\n".join(L) + "\n"
+
+
+def markdown(res):
+    out = ["# Acceptance evaluation", "", "```", report(res).rstrip(), "```", "",
+           "## Sub-scores", "", "| sub-score | score | weight | inputs |", "|---|---|---|---|"]
+    for k, v in res["score"]["subs"].items():
+        out.append(f"| {k} | {v['score'] if v['score'] is not None else v['status']} | {v['weight']} | {v['inputs']} |")
+    out += ["", "## Score caps", ""] + [f"- {c['cap']}: {c['why']}" for c in res["score"]["caps"]]
+    if res["quality"]["escapes"]:
+        out += ["", "## Escapes", ""] + [f"- {e['item']}: failed in {e['tier']} run {e['failed_in']}; last pass {e['last_pass']};"
+                                          f" left out by selection in {', '.join(e['skipped_in'])}" for e in res["quality"]["escapes"]]
+    if res["other_runs"]:
+        out += ["", "## Runs outside the routine comparison", "", "| tier | runs | wall | usd |", "|---|---|---|---|"]
+        out += [f"| {k} | {v['runs']} | {fs(v['wall_s'])} | {fu(v['usd'])} |" for k, v in sorted(res["other_runs"].items())]
+    out += ["", "Definitions and rubric: docs/evaluation.md", ""]
+    return "\n".join(out)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="accept eval", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--json", action="store_true", help="print the full structured result")
+    ap.add_argument("--since", help="window: a number of most recent runs, or an ISO date")
+    ap.add_argument("--md", help="also write a markdown report to this path")
+    ap.add_argument("--min-score", type=float, help="exit 1 if a final score is below this, or no score can be computed")
+    ap.add_argument("--strict", action="store_true", help="with --min-score, a provisional score below it also exits 1")
+    ap.add_argument("--root", help="project root (default: git toplevel of the current directory)")
+    a = ap.parse_args(argv)
+    root = Path(a.root).resolve() if a.root else find_root()
+    res = evaluate(root, a.since)
+    if a.json:
+        print(json.dumps(res, indent=1, default=str))
+    else:
+        sys.stdout.write(report(res))
+    if a.md:
+        Path(a.md).write_text(markdown(res))
+    if a.min_score is not None:
+        total, prov = res["score"]["total"], res["score"]["status"] == "provisional"
+        if total is None:
+            print(f"accept eval: no score (no scorable history); --min-score {a.min_score:g} fails", file=sys.stderr)
+            return 1
+        if total < a.min_score:
+            if prov and not a.strict:
+                print(f"accept eval: provisional score {total:.1f} is below --min-score {a.min_score:g}; "
+                      "not failing (provisional scores fail only with --strict)", file=sys.stderr)
+                return 0
+            print(f"accept eval: {'provisional ' if prov else ''}score {total:.1f} is below --min-score {a.min_score:g}",
+                  file=sys.stderr)
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
