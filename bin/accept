@@ -11,7 +11,13 @@ change needs. Everything here is deterministic and spends no model tokens.
   accept run       run a tier: gate | smoke | changed | full | scheduled
   accept audit     where time and money go; what to demote or delete
   accept check     CI gate: untracked acceptance tests, blown budgets
+  accept status    one-line health check for a session start (--json); never runs tests
+  accept register  add items for new acceptance test files (cmd, tier, paths inferred)
+  accept learn     add path rules from failures a full run caught after selection skipped them
+  accept tune      re-derive budgets from run history (--apply writes them)
+  accept gate      for deploy scripts: exit 0 only if this tree has a passing run
   accept eval      run bin/accept-eval (arguments passed through)
+  accept wire      run bin/accept-wire (arguments passed through)
 """
 import argparse, collections, json, os, re, shlex, shutil, signal, statistics, subprocess, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
@@ -84,11 +90,12 @@ def die(msg, code=2):
     sys.exit(code)
 
 
-def git_ok(*args):
-    """git output, or None if git failed or is missing."""
+def git_ok(*args, timeout=None, env=None, input=None):
+    """git output, or None if git failed, is missing or ran past timeout seconds."""
     try:
-        out = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=ROOT, capture_output=True, text=True)
-    except OSError:
+        out = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=ROOT, capture_output=True, text=True,
+                             timeout=timeout, env=env, input=input)
+    except (OSError, subprocess.TimeoutExpired):
         return None
     return out.stdout if out.returncode == 0 else None
 
@@ -676,6 +683,42 @@ def changed_files(base):
     return None, "cannot tell what changed (no base ref, no parent commit)"
 
 
+_LAST_CHANGED = None  # the changed files the last select() saw; `accept run` records them for `accept learn`
+CHANGED_CAP = 300     # changed paths kept per run record
+
+
+def worktree_tree():
+    """Tree hash of what is checked out now: HEAD's tree plus uncommitted and untracked changes (the same
+    set `select` counts, so .accept/ and untracked caches do not count). Built in a temporary index, so the
+    repository's own index is untouched. None outside git or before the first commit."""
+    head_tree = (git_ok("rev-parse", "-q", "--verify", "HEAD^{tree}", timeout=10) or "").strip()
+    if not head_tree:
+        return None
+    wt = worktree_changes()
+    committed_state = bool((git_ok("ls-tree", "--name-only", "HEAD", ".accept", timeout=10) or "").strip())
+    if not wt and not committed_state:
+        return head_tree
+    import tempfile
+    fd, idx = tempfile.mkstemp(prefix="accept-index-")
+    os.close(fd)
+    try:
+        env = dict(os.environ, GIT_INDEX_FILE=idx)
+        if git_ok("read-tree", "HEAD", env=env, timeout=30) is None:
+            return None
+        if wt and git_ok("update-index", "--add", "--remove", "-z", "--stdin", env=env, timeout=60,
+                         input="\0".join(sorted(wt)) + "\0") is None:
+            return None
+        if committed_state and git_ok("rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", ".accept",
+                                      env=env, timeout=30) is None:
+            return None  # run history committed to the repository is not part of what was tested
+        return (git_ok("write-tree", env=env, timeout=30) or "").strip() or None
+    finally:
+        try:
+            os.unlink(idx)
+        except OSError:
+            pass
+
+
 def select(m, base):
     """Return ({item_id: reason}, notes, number of changed files or None) for the change tier.
 
@@ -686,10 +729,12 @@ def select(m, base):
     - A scripted item without paths runs whenever anything relevant changed.
     - Changed test files that belong to no item select nothing (unit tests run in the gate; `accept check`
       flags acceptance files with no item)."""
+    global _LAST_CHANGED
     s = m["settings"]
     change = [i for i in m["items"] if i["tier"] == "change"]
     scripted = [i for i in change if i.get("kind", "scripted") == "scripted"]
     allf, note = changed_files(base)
+    _LAST_CHANGED = allf
     notes, picked = ([note] if note else []), {}
     if allf is None:
         for i in scripted:
@@ -1034,9 +1079,11 @@ def cmd_run(args):
         for n in notes:
             print(f"note: {n}")
         return
+    changed_list = _LAST_CHANGED if args.tier == "changed" and not (args.items or args.rerun_failed) else None
     if nchanged is None:
-        files, _ = changed_files(args.base)
-        nchanged = len(files) if files is not None else None
+        changed_list, _ = changed_files(args.base)
+        nchanged = len(changed_list) if changed_list is not None else None
+    tree = worktree_tree()  # what this run tests, taken before any item can touch the tree (`accept gate`)
 
     stamp = time.strftime("%Y%m%dT%H%M%S")
     (STATE / "runs").mkdir(parents=True, exist_ok=True)
@@ -1128,6 +1175,21 @@ def cmd_run(args):
               "tokens_in": tin, "tokens_out": tout, "summary_bytes": (rundir / "summary.md").stat().st_size,
               "skipped_by_selection": skipped_by_selection, "changed_files": nchanged or 0,
               "git_head": git("rev-parse", "--short", "HEAD").strip()}
+    record["git_tree"] = tree
+    if changed_list is not None:
+        record["changed_paths"] = sorted(changed_list)[:CHANGED_CAP]
+        if len(changed_list) > CHANGED_CAP:
+            record["changed_paths_truncated"] = True
+    if args.no_gate:
+        record["no_gate"] = True
+    if tier == "full" and s.get("auto_learn", True) is not False:
+        rules = learn_rules(m, history() + [record])  # this run's escapes, and any older ones still open
+        if rules:
+            record["learned"] = [{"id": r["id"], "paths": r["paths"]} for r in rules]
+            apply_learned(rules)
+            summary += "".join(f"- {learned_line(r)}\n" for r in rules)
+            (rundir / "summary.md").write_text(summary)
+            record["summary_bytes"] = (rundir / "summary.md").stat().st_size
     (rundir / "result.json").write_text(json.dumps(record, indent=1))
     _point_last(rundir)
     with open(STATE / "history.jsonl", "a") as fh:
@@ -1172,9 +1234,9 @@ def cmd_audit(args):
         print(f"{it['id']:24} {it['tier']:9} {it.get('kind', 'scripted'):8} {med:6.1f}s {med / total:6.0%} "
               f"{str(it.get('budget_s', '-')):>7} {st['usd'] / st['runs']:6.2f}  {st['pass']}/{st['fail']}/{st['inconclusive']}")
         if "budget_s" not in it:
-            advice.append(f"{it['id']}: set budget_s to {max(5, round(med * 1.5))} (1.5x the measured median).")
+            advice.append(f"{it['id']}: no budget_s; `accept tune --apply` sets it to {max(5, round(med * 1.5))} (1.5x the measured median).")
         elif med > it["budget_s"] * 1.1:
-            advice.append(f"{it['id']}: median {med:.0f}s is over its {it['budget_s']}s budget. Speed it up or demote it.")
+            advice.append(f"{it['id']}: median {med:.0f}s is over its {it['budget_s']}s budget. Speed it up, demote it, or accept the new time with `accept tune --apply`.")
         if st["runs"] >= 3 and st["pass"] == 0:
             advice.append(f"{it['id']}: has never passed in {st['runs']} runs ({st['inconclusive']} without a verdict). It is not giving a signal: fix the check or remove it.")
         if st["runs"] >= 10 and st["fail"] == 0 and it["tier"] in ("smoke", "change") and med / total > 0.1:
@@ -1236,11 +1298,541 @@ def cmd_check(args):
     sys.exit(1 if problems else 0)
 
 
-def run_eval(argv):
-    """`accept eval ...` hands over to bin/accept-eval next to this script (symlinks resolved)."""
-    exe = Path(os.path.realpath(__file__)).parent / "accept-eval"
+# ---------------------------------------------------------------- shared helpers for status / register / learn / tune / gate
+
+EXECUTED = ("pass", "fail", "inconclusive")
+FULL_EVERY = 20        # routine runs since the last full run before status says stale (accept-eval docks quality past this)
+FULL_MAX_DAYS = 30     # days since the last full run, while routine runs continue (accept-eval's limit too)
+LEARN_CAP = 8          # globs one escape may add to an item
+TIER_RANK = {"gate": 0, "smoke": 1, "changed": 2, "full": 3}
+
+
+def save_manifest(m):
+    """Write accept.json atomically, keeping key order."""
+    tmp = MANIFEST.with_name(f".accept.json.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(m, indent=2) + "\n")
+    os.replace(tmp, MANIFEST)
+
+
+def ts_epoch(ts):
+    """Seconds since the epoch for a run stamp (20261209T101500, optionally with a -2 suffix), else None."""
+    try:
+        return time.mktime(time.strptime(str(ts)[:15], "%Y%m%dT%H%M%S"))
+    except (ValueError, OverflowError):
+        return None
+
+
+def history_tail(max_bytes=2_000_000):
+    """The most recent history rows, reading at most max_bytes from the end of the file (for `status`)."""
+    f = STATE / "history.jsonl"
+    try:
+        with open(f, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - max_bytes))
+            data = fh.read().decode("utf-8", "ignore")
+    except OSError:
+        return []
+    lines = data.splitlines()
+    if size > max_bytes and lines:
+        lines = lines[1:]  # the first line is probably cut
+    rows = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and isinstance(row.get("items"), list):
+            row["items"] = [i for i in row["items"] if isinstance(i, dict)]
+            rows.append(row)
+    return rows
+
+
+def find_escapes(m, rows):
+    """Failures selection let through. A `fail` (never `inconclusive`) of change-tier item X in a full or
+    scheduled run F, where X's last execution before F passed and at least one routine run in between left X
+    out by selection and recorded no failing item. The same definition as `accept eval`."""
+    items = {i["id"]: i for i in m.get("items", []) if isinstance(i, dict)}
+    out = []
+    for fi, F in enumerate(rows):
+        if F.get("tier") not in ("full", "scheduled"):
+            continue
+        for r in F["items"]:
+            x = r.get("id")
+            if r.get("outcome") != "fail" or items.get(x, {}).get("tier") != "change":
+                continue
+            last = None
+            for li in range(fi - 1, -1, -1):
+                hit = next((i for i in rows[li]["items"] if i.get("id") == x and i.get("outcome") in EXECUTED), None)
+                if hit:
+                    last = (li, hit["outcome"])
+                    break
+            if not last or last[1] != "pass":
+                continue
+            skippers = []
+            for row in rows[last[0] + 1:fi]:
+                if row.get("tier") != "changed" or any(i.get("outcome") == "fail" for i in row["items"]):
+                    continue
+                sbs = row.get("skipped_by_selection")
+                if (x in sbs) if isinstance(sbs, list) else all(i.get("id") != x for i in row["items"]):
+                    skippers.append(row)
+            if skippers:
+                out.append({"id": x, "failed_in": F.get("ts"), "skipped_in": skippers})
+    return out
+
+
+def generalise(files, cap=LEARN_CAP):
+    """Directory globs for changed files: each file's own directory, climbing towards the root until at most
+    cap globs remain. Files at the root stay exact. Globs inside a broader one are dropped."""
+    def up(f, depth):
+        d = f.rsplit("/", 1)[0] if "/" in f else ""
+        if not d:
+            return f
+        parts = d.split("/")
+        return "/".join(parts[:depth] if depth else parts) + "/**"
+    counts = collections.Counter()
+    for depth in (None, 3, 2, 1):
+        counts = collections.Counter(up(f, depth) for f in files)
+        globs = [g for g in counts if not any(o != g and o.endswith("/**") and g.startswith(o[:-2]) for o in counts)]
+        if len(globs) <= cap:
+            return sorted(globs)
+    return sorted(g for g, _ in counts.most_common(cap))
+
+
+def learn_rules(m, rows):
+    """Path rules the escapes in rows teach: [{id, paths, failed_in, skipped_in}]. Only changed files the
+    routine runs recorded (`changed_paths`) are used; ignored files, .accept/ and files an item's cmd names
+    (other tests) are left out, and so is anything the item's paths already match."""
+    s = m.get("settings", {})
+    items = {i["id"]: i for i in m.get("items", []) if isinstance(i, dict)}
+    have = {x: list(i.get("paths", [])) for x, i in items.items()}
+    rules = []
+    for e in find_escapes(m, rows):
+        x = e["id"]
+        files = sorted({f for row in e["skipped_in"] for f in (row.get("changed_paths") or []) if isinstance(f, str)})
+        files = [f for f in files if not f.startswith(".accept/") and not matches(f, s.get("ignore", []))
+                 and not matches(f, have[x]) and not any(cmd_covers(i["cmd"], f) for i in items.values())]
+        if not files:
+            continue
+        new = [g for g in generalise(files) if g not in have[x]]
+        if new:
+            have[x] += new
+            rules.append({"id": x, "paths": new, "failed_in": e["failed_in"],
+                          "skipped_in": [row.get("ts") for row in e["skipped_in"]]})
+    return rules
+
+
+def apply_learned(rules):
+    m = load_manifest()
+    by = {i["id"]: i for i in m["items"]}
+    for r in rules:
+        it = by.get(r["id"])
+        if it is not None:
+            it["paths"] = list(it.get("paths", [])) + [p for p in r["paths"] if p not in it.get("paths", [])]
+    save_manifest(m)
+
+
+def learned_line(r):
+    return (f"learned: {r['id']} now also runs on {', '.join(r['paths'])} (failed in full run {r['failed_in']} "
+            f"after selection skipped it in {len(r['skipped_in'])} routine run(s))")
+
+
+def cmd_learn(args):
+    m = load_manifest()
+    rules = learn_rules(m, history())
+    if not rules:
+        print("accept learn: nothing to learn")
+        return
+    for r in rules:
+        print(("would " if args.dry_run else "") + learned_line(r))
+    if not args.dry_run:
+        apply_learned(rules)
+
+
+# ---------------------------------------------------------------- status
+
+def acceptance_files(walk_cap=20000):
+    """Acceptance test files, cheaply: one capped git call, file bodies read only when the path alone
+    cannot decide."""
+    out = git_ok("ls-files", "-z", "-co", "--exclude-standard", timeout=3)
+    if out is not None:
+        files = [f for f in _z(out) if not skipped(f)]
+    else:
+        files = []
+        for d, dirs, names in os.walk(ROOT):
+            dirs[:] = [x for x in dirs if x not in SKIP_DIRS and not (Path(d) == ROOT and x in ROOT_SKIP_DIRS)]
+            files += [(Path(d) / n).relative_to(ROOT).as_posix() for n in names]
+            if len(files) > walk_cap:
+                break
+    found = []
+    for f in files:
+        if not is_test(f):
+            continue
+        if is_script(f) or E2E_PATH_RE.search(f):
+            if (ROOT / f).is_file():
+                found.append(f)
+        elif E2E_BODY_RE.search(read(f, 64_000)):
+            found.append(f)
+    return sorted(set(found))
+
+
+def status():
+    res = {"state": "none", "acceptance_files": 0, "untracked": [], "runs_since_full": None,
+           "days_since_full": None, "open_escapes": [], "wired": None, "message": ""}
+    acc = acceptance_files()
+    res["acceptance_files"] = len(acc)
+    if not MANIFEST.exists():
+        if acc:
+            res["state"] = "unplanned"
+            res["untracked"] = acc
+            res["message"] = (f"{len(acc)} acceptance test{'s' if len(acc) != 1 else ''}, no plan. "
+                              "Run /acceptance-optimizer:accept-setup to optimise them.")
+        return res
+    res["wired"] = (STATE / "wire.json").exists()
+    try:
+        m = json.loads(MANIFEST.read_text())
+        items = [i for i in m.get("items", []) if isinstance(i, dict) and isinstance(i.get("cmd"), str)]
+    except (ValueError, OSError, AttributeError):
+        res["state"], res["message"] = "stale", "accept.json is not valid JSON. Fix it, then run: accept check"
+        return res
+    res["untracked"] = [f for f in acc if not any(cmd_covers(i["cmd"], f) for i in items)]
+    rows = history_tail()
+    fulls = [k for k, r in enumerate(rows) if r.get("tier") == "full"]
+    if fulls:
+        res["runs_since_full"] = sum(1 for r in rows[fulls[-1] + 1:] if r.get("tier") == "changed")
+        t = ts_epoch(rows[fulls[-1]].get("ts"))
+        res["days_since_full"] = round(max(0.0, time.time() - t) / 86400, 1) if t else None
+    try:
+        res["open_escapes"] = sorted({r["id"] for r in learn_rules(m, rows)})
+    except Exception:
+        res["open_escapes"] = []
+    if m.get("draft"):
+        res["state"] = "draft"
+        res["message"] = "accept.json is still a draft. Run /acceptance-optimizer:accept-setup to finish it."
+        return res
+    msg = ""
+    un = res["untracked"]
+    if un:
+        head = f"{len(un)} acceptance test{'s are' if len(un) != 1 else ' is'} not in accept.json. Run: accept register "
+        cmd = " ".join(shlex.quote(f) for f in un)
+        msg = head + cmd if len(head + cmd) <= 160 else head + "<paths from accept status --json>"
+    elif res["open_escapes"]:
+        x = res["open_escapes"]
+        msg = f"{', '.join(x[:3])} failed in a full run after selection skipped {'it' if len(x) == 1 else 'them'}. Run: accept learn"
+    elif not fulls:
+        msg = "No full run recorded yet. Run: accept run --tier full"
+    elif res["runs_since_full"] > FULL_EVERY:
+        msg = f"{res['runs_since_full']} routine runs since the last full run. Run: accept run --tier full"
+    elif res["runs_since_full"] and (res["days_since_full"] or 0) > FULL_MAX_DAYS:
+        msg = f"{res['days_since_full']:.0f} days since the last full run. Run: accept run --tier full"
+    res["state"], res["message"] = ("stale", msg) if msg else ("ok", "")
+    return res
+
+
+def cmd_status(args):
+    """Never fails: a SessionStart hook calls this, and a broken check must not break a session."""
+    try:
+        res = status()
+    except Exception:
+        res = {"state": "none", "acceptance_files": 0, "untracked": [], "runs_since_full": None,
+               "days_since_full": None, "open_escapes": [], "wired": None, "message": ""}
+    if args.json:
+        print(json.dumps(res))
+    elif res["message"]:
+        print(res["message"])
+    sys.exit(0)
+
+
+# ---------------------------------------------------------------- register
+
+def _runners():
+    pf = STATE / "profile.json"
+    try:
+        return {"runners": json.loads(pf.read_text()).get("runners", [])}
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        pkg = json.loads(read("package.json") or "{}")
+        deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
+    except (ValueError, AttributeError):
+        deps = {}
+    return {"runners": [n for n in ("vitest", "jest", "@playwright/test", "cypress", "mocha") if n in deps]}
+
+
+def sibling_cmd(path, kind, items):
+    """A cmd for path modelled on an item that runs one sibling file the same way: same extension, the file
+    is the cmd's last word and its only path. Same directory and kind first, then same directory, then same
+    kind anywhere, then anything."""
+    ext = "".join(Path(path).suffixes[-2:]) if re.search(r"\.(test|spec|e2e)\.", Path(path).name) else Path(path).suffix
+    pdir = str(Path(path).parent)
+    best = None
+    for it in items:
+        toks = cmd_paths(it["cmd"])
+        if len(toks) != 1 or not toks[0].endswith(ext) or not (ROOT / toks[0]).is_file():
+            continue
+        try:
+            words = shlex.split(it["cmd"])
+        except ValueError:
+            continue
+        if not words or words[-1].lstrip("./") != toks[0].lstrip("./"):
+            continue
+        rank = (str(Path(toks[0]).parent) == pdir) * 2 + (it.get("kind", "scripted") == kind)
+        if best is None or rank > best[0]:
+            best = (rank, " ".join(shlex.quote(w) for w in words[:-1]) + " " + shlex.quote(path))
+    return best[1] if best else None
+
+
+IMPORT_RE = re.compile(r"""(?:\bfrom\s+|\bimport\s+|\brequire\(\s*|\bimport\(\s*)["']([^"']+)["']""")
+PY_IMPORT_RE = re.compile(r"^\s*(?:from\s+([\w.]+)\s+import|import\s+([\w.]+))", re.M)
+PATH_LIT_RE = re.compile(r"""["'`]((?:\./|\.\./)*[\w@.-]+(?:/[\w@.-]+)+)["'`]""")
+
+
+def referenced_dirs(path, body, fset, src_dirs):
+    """Source directories a test names: relative imports, Python module imports, and string literals that
+    are repo paths. Test files and the test's own directory do not count."""
+    base, cands = Path(path).parent, set()
+    for spec in IMPORT_RE.findall(body):
+        if spec.startswith("."):
+            cands.add(os.path.normpath((base / spec).as_posix()))
+    for a, b in PY_IMPORT_RE.findall(body):
+        cands.add((a or b).replace(".", "/"))
+    for lit in PATH_LIT_RE.findall(body):
+        cands.add(os.path.normpath((base / lit).as_posix()) if lit.startswith(".") else lit)
+    out = set()
+    for c in cands:
+        c = c.replace("\\", "/").strip("/")
+        if not c or c.startswith(".."):
+            continue
+        hits = [f for f in (c, c + ".py", c + ".ts", c + ".js", c + ".tsx", c + "/index.ts", c + "/index.js", c + "/__init__.py") if f in fset]
+        if hits:
+            f = hits[0]
+            if is_test(f) or Path(f).suffix not in CODE_EXT:
+                continue
+            d = dir_key(f)
+        elif any(f.startswith(c + "/") for f in src_dirs) or c in src_dirs:
+            d = dir_key(c + "/x")
+        else:
+            continue
+        if d and d != str(base) and not set(d.split("/")) & (ACCEPT_DIRS | {"tests", "test"}):
+            out.add(d)
+    return sorted(out)
+
+
+def cochange_dirs(path):
+    """Source directories that changed in the same commits as path (the rule `scan` uses), from one capped git call."""
+    out = git_ok("log", "-n", "50", "--full-diff", "--name-only", "--pretty=format:@@@", "--", path, timeout=5)
+    commits = [c for c in (out or "").split("@@@") if c.strip()]
+    cnt = collections.Counter()
+    for chunk in commits:
+        names = [n for n in chunk.splitlines() if n.strip()]
+        for d in {dir_key(n) for n in names if Path(n).suffix in CODE_EXT and not is_test(n) and dir_key(n)}:
+            cnt[d] += 1
+    return [d for d, c in cnt.most_common(4) if c >= 2 and c / max(len(commits), 1) >= 0.3]
+
+
+def cmd_register(args):
+    if not MANIFEST.exists():
+        print("accept register: no accept.json here. Run: accept scan && accept plan")
+        sys.exit(2)
+    m = load_manifest()
+    files = list_files()
+    fset = set(files)
+    src_dirs = sorted({dir_key(f) for f in files if Path(f).suffix in CODE_EXT and not is_test(f) and dir_key(f)})
+    profile, out, added = _runners(), [], 0
+    seen = {i["id"] for i in m["items"]}
+    for raw in args.paths:
+        p = Path(raw)
+        try:
+            rel = (p if p.is_absolute() else (Path.cwd() / p)).resolve().relative_to(ROOT.resolve()).as_posix()
+        except ValueError:
+            rel = raw
+        body = read(rel) if (ROOT / rel).is_file() else None
+        row = {"path": rel, "id": None, "action": "not_acceptance", "tier": None, "kind": None}
+        if body is None or not is_acceptance(rel, body):
+            out.append(row)
+            continue
+        owner = next((i for i in m["items"] if cmd_covers(i["cmd"], rel)), None)
+        if owner:
+            row.update(id=owner["id"], action="exists", tier=owner["tier"], kind=owner.get("kind", "scripted"))
+            out.append(row)
+            continue
+        kind = "eval" if starts_model(body) else "scripted"
+        base = re.sub(r"\.(test|spec|e2e)$", "", Path(rel).stem)
+        iid, n = base, 2
+        while iid in seen:
+            iid, n = f"{base}-{n}", n + 1
+        seen.add(iid)
+        t = {"file": rel, "playwright": "@playwright/test" in body or "page.goto" in body}
+        cmd = sibling_cmd(rel, kind, m["items"]) or item_cmd(t, profile)
+        paths = referenced_dirs(rel, body, fset, src_dirs)
+        evidence = "imports" if paths else ""
+        if not paths:
+            paths = cochange_dirs(rel)
+            evidence = "git co-change" if paths else ""
+        it = {"id": iid, "cmd": cmd, "tier": "change", "kind": kind, "paths": [d + "/**" for d in paths]}
+        waits = sleep_seconds(body, rel)
+        if kind == "eval":
+            it.update(max_turns=35, max_usd=2)
+        if waits >= 120:
+            it["tier"] = "scheduled"
+        note = "Registered by accept register: " + (f"paths from {evidence}." if paths else
+               "no path evidence, so it runs only in the full tier until mapped." if kind == "eval" else
+               "no path evidence, so it runs on every change until mapped.")
+        if waits >= 120:
+            note += f" About {waits:.0f}s of fixed waits: scheduled tier."
+        it["review"] = [note + " Check tier and paths."]
+        m["items"].append(it)
+        added += 1
+        row.update(id=iid, action="added", tier=it["tier"], kind=kind)
+        row["_cmd"], row["_paths"] = cmd, it["paths"]
+        out.append(row)
+    if added:
+        save_manifest(m)
+    if args.json:
+        print(json.dumps([{k: v for k, v in r.items() if not k.startswith("_")} for r in out]))
+        return
+    for r in out:
+        if r["action"] == "added":
+            print(f"added {r['path']}: item {r['id']} ({r['tier']}, {r['kind']}) cmd `{r['_cmd']}` paths: {', '.join(r['_paths']) or 'none'}")
+        elif r["action"] == "exists":
+            print(f"exists {r['path']}: item {r['id']}")
+        else:
+            print(f"skipped {r['path']}: not an acceptance test" + ("" if (ROOT / r["path"]).is_file() else " (no such file)"))
+
+
+# ---------------------------------------------------------------- tune
+
+def _nice_s(x):
+    """Round a seconds budget up to a readable value."""
+    step = 5 if x < 60 else 10 if x < 600 else 60
+    return int(-(-x // step) * step)
+
+
+def flaky(rows):
+    """Items with both pass and fail at one git_head in full or scheduled runs (accept-eval's definition)."""
+    seen = collections.defaultdict(set)
+    for r in rows:
+        if r.get("git_head") and r.get("tier") in ("full", "scheduled"):
+            for i in r["items"]:
+                if isinstance(i, dict) and i.get("outcome") in ("pass", "fail"):
+                    seen[(i.get("id"), r["git_head"])].add(i["outcome"])
+    return sorted({k[0] for k, v in seen.items() if v == {"pass", "fail"}})
+
+
+def cmd_tune(args):
+    m = load_manifest()
+    rows = history()
+    if not rows:
+        print("accept tune: no run history yet. Run: accept run --tier full")
+        return
+    changes, flags = [], []  # changes: (description, apply function)
+    passes = collections.defaultdict(list)
+    for r in rows:
+        for i in r["items"]:
+            if isinstance(i, dict) and i.get("outcome") == "pass" and isinstance(i.get("s"), (int, float)):
+                passes[i.get("id")].append(i["s"])
+    for it in m["items"]:
+        secs = passes.get(it["id"], [])[-10:]
+        if not secs:
+            continue
+        med = statistics.median(secs)
+        new, old = max(5, round(med * 1.5)), it.get("budget_s")
+        if old is None or abs(new - old) > 0.2 * old:
+            changes.append((f"budget_s {it['id']}: {old if old is not None else 'none'} -> {new} "
+                            f"(1.5x median {med:.1f}s of {len(secs)} passing run(s))",
+                            lambda it=it, new=new: it.__setitem__("budget_s", new)))
+    budgets = m.setdefault("budgets", {}) if isinstance(m.get("budgets", {}), dict) else {}
+    for tier, key, field, nmin in (("changed", "routine_s", "wall_s", 3), ("full", "full_s", "wall_s", 1),
+                                   ("full", "full_usd", "usd", 1)):
+        vals = [r.get(field) for r in rows if r.get("tier") == tier and isinstance(r.get(field), (int, float))][-20:]
+        if len(vals) < nmin or statistics.median(vals) <= 0:
+            continue
+        med = statistics.median(vals)
+        new = _nice_s(med * 1.5) if field == "wall_s" else round(-(-med * 1.5 * 2 // 1) / 2, 2)
+        old = budgets.get(key)
+        if not isinstance(old, (int, float)) or abs(new - old) > 0.2 * old:
+            unit = "$" if field == "usd" else ""
+            changes.append((f"budgets.{key}: {unit}{old if old is not None else 'none'} -> {unit}{new} "
+                            f"(1.5x median {unit}{med:.2f} of {len(vals)} {tier} run(s))",
+                            lambda key=key, new=new: budgets.__setitem__(key, new)))
+    stats = item_stats(m)
+    for x in flaky(rows):
+        if x in stats:
+            flags.append(f"flaky {x}: passed and failed at the same commit in full runs. Fix it or give it a lock.")
+    for it in m["items"]:
+        st = stats[it["id"]]
+        if st["runs"] >= 3 and st["pass"] == 0:
+            flags.append(f"never passed {it['id']}: {st['runs']} runs without a pass. Fix the check or remove it.")
+        if it.get("review"):
+            flags.append(f"review {it['id']}: {' '.join(it['review'])[:140]}")
+    for desc, _ in changes:
+        print(desc)
+    for f in flags:
+        print(f)
+    if not args.apply:
+        print(f"accept tune: {len(changes)} change(s) proposed, {len(flags)} item(s) need review"
+              + (". Apply with: accept tune --apply" if changes else ""))
+        return
+    for _, fn in changes:
+        fn()
+    cleared = bool(m.get("draft")) and not flags
+    if cleared:
+        del m["draft"]
+    if changes or cleared:
+        save_manifest(m)
+    print(f"accept tune: applied {len(changes)} change(s)" + ("; draft cleared" if cleared else
+          f"; draft kept: {len(flags)} item(s) need review" if m.get("draft") else ""))
+
+
+# ---------------------------------------------------------------- gate
+
+def cmd_gate(args):
+    want = args.tier
+    run_cmd = {"gate": "accept run --tier gate", "smoke": "accept run --tier smoke", "changed": "accept run",
+               "full": "accept run --tier full"}[want]
+    if not MANIFEST.exists():
+        print("accept gate: no accept.json here, so there is nothing to vouch for this deploy.")
+        sys.exit(1)
+    tree = worktree_tree()
+    if not tree:
+        print(f"accept gate: cannot identify the checked-out tree (no commit?). Run: {run_cmd}")
+        sys.exit(1)
+    rows = [r for r in history() if r.get("git_tree") == tree]
+    now = time.time()
+
+    def passed(r):
+        return all(i.get("outcome") == "pass" for i in r["items"] if isinstance(i, dict))
+
+    def covers_gate(r):  # a --no-gate run counts only alongside a passing run of the gate at the same tree
+        return not r.get("no_gate") or any(o.get("tier") in ("gate", "changed", "full") and not o.get("no_gate")
+                                           and passed(o) for o in rows)
+    cands = [r for r in rows if TIER_RANK.get(r.get("tier"), -1) >= TIER_RANK[want]]
+    if args.max_age_min is not None:
+        cands = [r for r in cands if (ts_epoch(r.get("ts")) or 0) >= now - args.max_age_min * 60]
+    ok = [r for r in cands if passed(r) and covers_gate(r)]
+    if ok:
+        r = ok[-1]
+        age = (now - ts_epoch(r["ts"])) / 60 if ts_epoch(r.get("ts")) else None
+        print(f"accept gate: ok ({r['tier']} run {r['ts']} passed for this tree"
+              + (f", {age:.0f} min ago)" if age is not None else ")"))
+        return
+    better = "" if want == "full" else "-or-better"
+    if cands:
+        last = cands[-1]
+        bad = sorted({i.get("outcome") for i in last["items"] if isinstance(i, dict)} - {"pass"})
+        why = f"the last {last['tier']} run for this tree ({last['ts']}) did not pass ({', '.join(bad) or 'needs the gate'})"
+        print(f"accept gate: {why}. Fix it and run: {run_cmd}")
+    else:
+        age = f" in the last {args.max_age_min} min" if args.max_age_min is not None else ""
+        print(f"accept gate: no {want}{better} run for this tree{age}. Run: {run_cmd}")
+    sys.exit(1)
+
+
+def run_sibling(name, argv):
+    """Hand over to bin/<name> next to this script (symlinks resolved), with argv."""
+    exe = Path(os.path.realpath(__file__)).parent / name
     if not exe.is_file():
-        die(f"accept eval: {exe} not found (it ships next to bin/accept)")
+        die(f"accept {name.split('-', 1)[1]}: {exe} not found (it ships next to bin/accept)")
     sys.stdout.flush()
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"  # never leave a __pycache__ in the plugin's bin/
     if os.access(exe, os.X_OK):
@@ -1248,9 +1840,16 @@ def run_eval(argv):
     os.execv(sys.executable, [sys.executable, str(exe), *argv])
 
 
+def run_eval(argv):
+    """`accept eval ...` hands over to bin/accept-eval next to this script (symlinks resolved)."""
+    run_sibling("accept-eval", argv)
+
+
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "eval":
         run_eval(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "wire":
+        run_sibling("accept-wire", sys.argv[2:])
     ap = argparse.ArgumentParser(prog="accept", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("scan").set_defaults(fn=cmd_scan)
@@ -1276,6 +1875,24 @@ def main():
     sub.add_parser("audit").set_defaults(fn=cmd_audit)
     sub.add_parser("check").set_defaults(fn=cmd_check)
     sub.add_parser("eval", help="run bin/accept-eval with the remaining arguments")
+    sub.add_parser("wire", help="run bin/accept-wire with the remaining arguments")
+    p = sub.add_parser("status", help="one-line health check (no tests run; always exits 0)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_status)
+    p = sub.add_parser("register", help="add items for acceptance test files accept.json does not track")
+    p.add_argument("paths", nargs="+")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_register)
+    p = sub.add_parser("learn", help="add path rules from failures that selection skipped")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(fn=cmd_learn)
+    p = sub.add_parser("tune", help="re-derive budgets from run history; flag flaky items")
+    p.add_argument("--apply", action="store_true")
+    p.set_defaults(fn=cmd_tune)
+    p = sub.add_parser("gate", help="for deploy scripts: exit 0 only if this tree has a recent passing run")
+    p.add_argument("--tier", choices=["gate", "smoke", "changed", "full"], default="changed")
+    p.add_argument("--max-age-min", type=float, default=None)
+    p.set_defaults(fn=cmd_gate)
     args = ap.parse_args()
     args.fn(args)
 

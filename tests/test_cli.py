@@ -636,7 +636,7 @@ def test_audit(repo):
     repo.accept("run", "--tier", "full")
     out = repo.accept("audit")
     assert out.returncode == 0, out.stderr
-    assert "never run" in out.stdout and "set budget_s" in out.stdout and "full runs: 1" in out.stdout
+    assert "never run" in out.stdout and "accept tune --apply" in out.stdout and "full runs: 1" in out.stdout
     assert "an eval in the smoke tier" in out.stdout
 
 
@@ -696,3 +696,441 @@ def test_eval_dispatch(tmp_path):
     (bindir / "accept-eval").unlink()
     out = subprocess.run([sys.executable, str(link), "eval"], cwd=tmp_path, capture_output=True, text=True)
     assert out.returncode == 2 and "accept-eval" in out.stderr and "not found" in out.stderr
+
+
+def test_wire_dispatch(tmp_path):
+    bindir = tmp_path / "kit" / "bin"
+    bindir.mkdir(parents=True)
+    shutil.copy(ACCEPT, bindir / "accept")
+    out = subprocess.run([sys.executable, str(bindir / "accept"), "wire"], cwd=tmp_path, capture_output=True, text=True)
+    assert out.returncode == 2 and "accept-wire" in out.stderr and "not found" in out.stderr
+    assert len(out.stderr.strip().splitlines()) == 1
+    (bindir / "accept-wire").write_text("#!/bin/sh\necho \"wire got: $*\"\nexit 4\n")
+    (bindir / "accept-wire").chmod(0o755)
+    out = subprocess.run([sys.executable, str(bindir / "accept"), "wire", "--undo", "a b"], cwd=tmp_path, capture_output=True, text=True)
+    assert out.returncode == 4 and out.stdout.strip() == "wire got: --undo a b"
+
+
+def test_help_lists_new_commands():
+    out = subprocess.run([sys.executable, str(ACCEPT), "--help"], capture_output=True, text=True)
+    for c in ("status", "register", "learn", "tune", "gate", "wire"):
+        assert f"accept {c}" in out.stdout
+
+
+# ---------------------------------------------------------------- status
+
+def status(repo):
+    out = repo.accept("status", "--json")
+    assert out.returncode == 0, out.stderr
+    res = json.loads(out.stdout)
+    assert set(res) == {"state", "acceptance_files", "untracked", "runs_since_full", "days_since_full",
+                        "open_escapes", "wired", "message"}
+    return res
+
+
+def plain_status(repo):
+    out = repo.accept("status")
+    assert out.returncode == 0 and out.stderr == ""
+    return out.stdout
+
+
+def add_rows(repo, *rows):
+    (repo.path / ".accept").mkdir(exist_ok=True)
+    with open(repo.path / ".accept" / "history.jsonl", "a") as fh:
+        for r in rows:
+            fh.write(json.dumps(r) + "\n")
+
+
+def row(ts, tier, items=(), **kw):
+    return {"ts": ts, "tier": tier, "wall_s": 1, "usd": 0, "items": list(items), **kw}
+
+
+def res(iid, outcome="pass", s=1.0, **kw):
+    return {"id": iid, "outcome": outcome, "s": s, "usd": 0, **kw}
+
+
+def stamp(days_ago=0.0):
+    return time.strftime("%Y%m%dT%H%M%S", time.localtime(time.time() - days_ago * 86400))
+
+
+def test_status_none_and_unplanned(repo):
+    repo.write("src/a.py", "x = 1\n")
+    repo.write("tests/test_a.py", "def test_a():\n    pass\n")  # a unit test is not an acceptance test
+    repo.commit("init")
+    got = status(repo)
+    assert got["state"] == "none" and got["message"] == "" and got["acceptance_files"] == 0 and got["wired"] is None
+    assert plain_status(repo) == ""
+    repo.write("tests/e2e/login_e2e.sh", "curl -sf $BASE_URL\n")
+    repo.write("e2e/cart.spec.ts", "import { test } from '@playwright/test'\n")
+    got = status(repo)
+    assert got["state"] == "unplanned" and got["acceptance_files"] == 2 and got["wired"] is None
+    assert got["message"] == "2 acceptance tests, no plan. Run /acceptance-optimizer:accept-setup to optimise them."
+    assert plain_status(repo) == got["message"] + "\n"
+
+
+def test_status_draft_stale_ok_and_wired(repo):
+    repo.write("tests/e2e/login_e2e.sh", "curl -sf $BASE_URL\n")
+    repo.manifest([item("login", "bash tests/e2e/login_e2e.sh", paths=["src/**"])])
+    m = json.loads((repo.path / "accept.json").read_text())
+    (repo.path / "accept.json").write_text(json.dumps(dict(m, draft=True)))
+    repo.commit("init")
+    got = status(repo)
+    assert got["state"] == "draft" and "accept-setup" in got["message"] and got["wired"] is False
+    repo.manifest([item("login", "bash tests/e2e/login_e2e.sh", paths=["src/**"])])
+    got = status(repo)
+    assert got["state"] == "stale" and got["runs_since_full"] is None
+    assert got["message"] == "No full run recorded yet. Run: accept run --tier full"
+    assert repo.accept("run", "--tier", "full").returncode == 1  # no BASE_URL: curl fails, still a full run
+    got = status(repo)
+    assert got["state"] == "ok" and got["message"] == "" and got["runs_since_full"] == 0
+    assert 0 <= got["days_since_full"] < 0.1
+    assert plain_status(repo) == ""
+    (repo.path / ".accept" / "wire.json").write_text("{}")
+    assert status(repo)["wired"] is True
+    # an untracked acceptance test makes it stale and names the command
+    repo.write("e2e/new flow.spec.ts", "import { test } from '@playwright/test'\n")
+    got = status(repo)
+    assert got["state"] == "stale" and got["untracked"] == ["e2e/new flow.spec.ts"]
+    assert got["message"] == "1 acceptance test is not in accept.json. Run: accept register 'e2e/new flow.spec.ts'"
+    for n in range(12):
+        repo.write(f"e2e/a_very_long_name_for_a_browser_test_{n}.spec.ts", "import { test } from '@playwright/test'\n")
+    got = status(repo)
+    assert len(got["untracked"]) == 13 and len(got["message"]) <= 160 and "accept status --json" in got["message"]
+
+
+def test_status_staleness_thresholds(repo):
+    repo.manifest([item("a", "bash tests/e2e/a_e2e.sh")])
+    repo.write("tests/e2e/a_e2e.sh", "curl $BASE_URL\n")
+    repo.commit("init")
+    add_rows(repo, row(stamp(1), "full", [res("a")]), *[row(stamp(1), "changed") for _ in range(20)])
+    got = status(repo)
+    assert got["state"] == "ok" and got["runs_since_full"] == 20
+    add_rows(repo, row(stamp(), "gate"), row(stamp(), "changed"))
+    got = status(repo)
+    assert got["state"] == "stale" and got["runs_since_full"] == 21
+    assert got["message"] == "21 routine runs since the last full run. Run: accept run --tier full"
+    (repo.path / ".accept" / "history.jsonl").unlink()
+    add_rows(repo, row(stamp(40), "full", [res("a")]))
+    got = status(repo)
+    assert got["state"] == "ok" and 39.9 < got["days_since_full"] < 40.1  # old, but nothing ran since
+    add_rows(repo, row(stamp(), "changed"))
+    got = status(repo)
+    assert got["state"] == "stale" and got["message"] == "40 days since the last full run. Run: accept run --tier full"
+
+
+def test_status_never_fails(repo):
+    repo.write("accept.json", "{ not json")
+    repo.write(".accept/history.jsonl", "garbage\n{\"items\": 3}\n")
+    out = repo.accept("status", "--json")
+    assert out.returncode == 0
+    got = json.loads(out.stdout)
+    assert got["state"] == "stale" and "not valid JSON" in got["message"]
+    repo.write("accept.json", json.dumps({"items": "nope"}))
+    assert repo.accept("status", "--json").returncode == 0
+
+
+def test_status_is_fast_on_a_mid_size_repo(repo):
+    for d in range(20):
+        for f in range(15):
+            repo.write(f"src/mod{d}/file{f}.ts", f"export const v{f} = {f}\n")
+        repo.write(f"src/mod{d}/mod{d}.test.ts", "it('x', () => {})\n" * 50)
+    for n in range(30):
+        repo.write(f"e2e/flow{n}.spec.ts", "import { test } from '@playwright/test'\n")
+    repo.manifest([item(f"flow{n}", f"npx playwright test e2e/flow{n}.spec.ts", paths=[f"src/mod{n % 20}/**"])
+                   for n in range(30)])
+    repo.commit("init")
+    big = [res(f"flow{n}") for n in range(30)]
+    add_rows(repo, *[row(stamp(2), "full" if k % 15 == 0 else "changed", big,
+                         skipped_by_selection=[], changed_paths=[f"src/mod{k % 20}/file1.ts"]) for k in range(300)])
+    assert len(repo.git("ls-files").splitlines()) > 350
+    times = []
+    for _ in range(3):
+        t0 = time.time()
+        got = status(repo)
+        times.append(time.time() - t0)
+    assert got["state"] == "ok" and got["acceptance_files"] == 30
+    # Includes interpreter start-up. Target is well under 200 ms; leave room for a loaded CI machine.
+    assert min(times) < 0.5, times
+
+
+# ---------------------------------------------------------------- register
+
+def register(repo, *paths):
+    out = repo.accept("register", "--json", *paths)
+    assert out.returncode == 0, out.stderr
+    return {r["path"]: r for r in json.loads(out.stdout)}
+
+
+def test_register_needs_a_manifest(repo):
+    repo.write("e2e/a.spec.ts", "page.goto('/')\n")
+    out = repo.accept("register", "e2e/a.spec.ts")
+    assert out.returncode == 2 and len(out.stdout.strip().splitlines()) == 1 and "accept.json" in out.stdout
+
+
+def test_register_infers_cmd_kind_tier_paths(repo):
+    repo.write("package.json", json.dumps({"devDependencies": {"vitest": "1"}}))
+    repo.write("src/api/routes.ts", "export const r = 1\n")
+    repo.write("src/billing/index.ts", "export const b = 1\n")
+    repo.write("e2e/orders.spec.ts", "import { test } from '@playwright/test'\n")
+    repo.write("e2e/suite.sh", "step $1\n")
+    repo.manifest([item("orders", "npx playwright test --project=chromium e2e/orders.spec.ts", paths=["src/api/**"]),
+                   item("suite-a", "bash e2e/suite.sh a")])
+    repo.commit("init")
+    repo.write("e2e/billing.spec.ts", "import { test } from '@playwright/test'\nimport { b } from '../src/billing'\n")
+    repo.write("e2e/agent.sh", "claude -p 'use the tool' --output-format json\n")
+    repo.write("e2e/slow.sh", "sleep 300\ncurl $BASE_URL\n")
+    repo.write("src/util.ts", "export const u = 1\n")
+    got = register(repo, "e2e/billing.spec.ts", "e2e/agent.sh", "e2e/slow.sh", "e2e/orders.spec.ts", "src/util.ts", "nope.sh")
+    assert got["e2e/billing.spec.ts"] == {"path": "e2e/billing.spec.ts", "id": "billing", "action": "added",
+                                          "tier": "change", "kind": "scripted"}
+    assert got["e2e/agent.sh"]["kind"] == "eval" and got["e2e/agent.sh"]["tier"] == "change"
+    assert got["e2e/slow.sh"]["tier"] == "scheduled"
+    assert got["e2e/orders.spec.ts"]["action"] == "exists" and got["e2e/orders.spec.ts"]["id"] == "orders"
+    assert got["src/util.ts"]["action"] == "not_acceptance" and got["nope.sh"]["action"] == "not_acceptance"
+    items = {i["id"]: i for i in json.loads((repo.path / "accept.json").read_text())["items"]}
+    b = items["billing"]
+    assert b["cmd"] == "npx playwright test --project=chromium e2e/billing.spec.ts"  # modelled on its sibling
+    assert b["paths"] == ["src/billing/**"] and "imports" in b["review"][0]
+    a = items["agent"]
+    assert a["cmd"] == "bash e2e/agent.sh"  # the step script is not a model: its cmd has an argument after the file
+    assert a["paths"] == [] and "full tier" in a["review"][0] and a["max_turns"] == 35
+    assert items["slow"]["paths"] == [] and "every change" in items["slow"]["review"][0]
+    # idempotent
+    before = (repo.path / "accept.json").read_text()
+    again = register(repo, "e2e/billing.spec.ts", "e2e/agent.sh")
+    assert {r["action"] for r in again.values()} == {"exists"}
+    assert (repo.path / "accept.json").read_text() == before
+    # now tracked: check is clean for them, and status no longer lists them
+    assert "billing" not in repo.accept("check").stdout
+
+
+def test_register_text_output_and_cwd(repo):
+    repo.manifest([])
+    repo.write("tests/e2e/test_login.py", "import os\nURL = os.environ['BASE_URL']\nfrom app.auth import login\n")
+    repo.write("app/auth/__init__.py", "def login(): pass\n")
+    repo.commit("init")
+    out = repo.accept("register", "e2e/test_login.py", cwd=repo.path / "tests")
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.startswith("added tests/e2e/test_login.py: item test_login (change, scripted) cmd `pytest -q tests/e2e/test_login.py`")
+    assert "paths: app/auth/**" in out.stdout and len(out.stdout.splitlines()) == 1
+    out = repo.accept("register", "tests/e2e/test_login.py", "app/auth/__init__.py")
+    assert out.stdout.splitlines() == ["exists tests/e2e/test_login.py: item test_login",
+                                       "skipped app/auth/__init__.py: not an acceptance test"]
+
+
+def test_register_uses_cochange_when_no_imports(repo):
+    repo.manifest([])
+    repo.write("src/pay/a.ts", "0")
+    repo.commit("init")
+    for n in range(3):
+        repo.write("src/pay/a.ts", str(n))
+        repo.write("tests/e2e/pay_e2e.sh", f"curl $BASE_URL/pay # {n}\n")
+        repo.commit(f"c{n}")
+    got = register(repo, "tests/e2e/pay_e2e.sh")
+    assert got["tests/e2e/pay_e2e.sh"]["action"] == "added"
+    it = json.loads((repo.path / "accept.json").read_text())["items"][0]
+    assert it["paths"] == ["src/pay/**"] and "co-change" in it["review"][0]
+
+
+# ---------------------------------------------------------------- learn
+
+def escape_repo(repo, **settings):
+    """api covers src/api; ui covers src/ui and src/lib. api secretly depends on src/lib/flag.txt too."""
+    repo.write("src/api/a.ts", "a")
+    repo.write("src/ui/u.ts", "u")
+    repo.write("src/lib/flag.txt", "ok")
+    repo.write("src/lib/deep/x.ts", "x")
+    repo.write("tests/e2e/api.sh", "grep -qx ok src/lib/flag.txt\n")
+    repo.manifest([item("api", "bash tests/e2e/api.sh", paths=["src/api/**"]),
+                   item("ui", "true", paths=["src/ui/**", "src/lib/**"])], **settings)
+    repo.commit("init")
+    assert repo.accept("run", "--tier", "full").returncode == 0
+    repo.write("src/lib/flag.txt", "broken")
+    repo.write("docs/notes.md", "ignored")
+    sel_out = repo.accept("run")
+    assert sel_out.returncode == 0, sel_out.stdout
+    rec = repo.last()
+    assert rec["skipped_by_selection"] == ["api"] and "src/lib/flag.txt" in rec["changed_paths"]
+    assert rec["git_tree"] and len(rec["git_tree"]) == 40
+
+
+def test_full_run_learns_from_escape(repo):
+    escape_repo(repo)
+    out = repo.accept("run", "--tier", "full")
+    assert out.returncode == 1
+    line = "learned: api now also runs on src/lib/** (failed in full run"
+    assert line in out.stdout
+    rec = repo.last()
+    assert rec["learned"] == [{"id": "api", "paths": ["src/lib/**"]}]
+    assert line in (repo.path / ".accept" / "last" / "summary.md").read_text()
+    m = json.loads((repo.path / "accept.json").read_text())
+    assert m["items"][0]["paths"] == ["src/api/**", "src/lib/**"]
+    assert repo.accept("learn", "--dry-run").stdout.strip() == "accept learn: nothing to learn"
+    assert status(repo)["open_escapes"] == []
+    # now selection picks api for a src/lib change
+    assert "api" in sel(repo)["items"]
+
+
+def test_auto_learn_off_then_accept_learn(repo):
+    escape_repo(repo, auto_learn=False)
+    out = repo.accept("run", "--tier", "full")
+    assert "learned" not in out.stdout and "learned" not in repo.last()
+    got = status(repo)
+    assert got["state"] == "stale" and got["open_escapes"] == ["api"]
+    assert got["message"] == "api failed in a full run after selection skipped it. Run: accept learn"
+    before = (repo.path / "accept.json").read_text()
+    out = repo.accept("learn", "--dry-run")
+    assert out.stdout.startswith("would learned: api now also runs on src/lib/**")
+    assert (repo.path / "accept.json").read_text() == before
+    out = repo.accept("learn")
+    assert out.returncode == 0 and out.stdout.startswith("learned: api now also runs on src/lib/**")
+    assert json.loads((repo.path / "accept.json").read_text())["items"][0]["paths"] == ["src/api/**", "src/lib/**"]
+    assert status(repo)["open_escapes"] == []
+
+
+def test_learn_rules_unit(mod):
+    m = {"settings": {"ignore": ["**/*.md"]},
+         "items": [{"id": "x", "cmd": "bash e2e/x.sh", "tier": "change", "paths": ["src/x/**"]},
+                   {"id": "y", "cmd": "bash e2e/y.sh", "tier": "change", "paths": ["src/y/**"]}]}
+    changed = ["src/lib/a.ts", "src/lib/b/c.ts", "README.md", "e2e/y.sh", "src/x/in.ts", "Makefile"]
+    rows = [{"ts": "1", "tier": "full", "items": [{"id": "x", "outcome": "pass"}]},
+            {"ts": "2", "tier": "changed", "items": [], "skipped_by_selection": ["x"], "changed_paths": changed},
+            {"ts": "3", "tier": "full", "items": [{"id": "x", "outcome": "fail"}]}]
+    rules = mod.learn_rules(m, rows)
+    assert rules == [{"id": "x", "paths": ["Makefile", "src/lib/**"], "failed_in": "3", "skipped_in": ["2"]}]
+    # an inconclusive result never teaches anything
+    rows[2]["items"][0]["outcome"] = "inconclusive"
+    assert mod.learn_rules(m, rows) == []
+    # a routine run that failed would not have let the change through; neither would one that ran x
+    rows[2]["items"][0]["outcome"] = "fail"
+    rows[1]["items"] = [{"id": "y", "outcome": "fail"}]
+    assert mod.learn_rules(m, rows) == []
+    rows[1]["items"] = [{"id": "x", "outcome": "pass"}]
+    rows[1]["skipped_by_selection"] = []
+    assert mod.learn_rules(m, rows) == []
+
+
+def test_generalise(mod):
+    assert mod.generalise(["a/b/c.ts", "a/b/d.ts", "a/x.ts", "top.json"]) == ["a/**", "top.json"]
+    many = [f"src/m{n}/f.ts" for n in range(20)]
+    assert mod.generalise(many) == ["src/**"]
+    wide = [f"d{n}/f.ts" for n in range(20)]
+    assert len(mod.generalise(wide)) == 8
+
+
+# ---------------------------------------------------------------- tune
+
+def test_tune_proposes_and_applies(repo):
+    repo.manifest([item("fast", "true", tier="smoke"), item("slow", "sleep 0.2", tier="change", budget_s=500),
+                   item("odd", "true", tier="change", review=["check me"])])
+    m = json.loads((repo.path / "accept.json").read_text())
+    (repo.path / "accept.json").write_text(json.dumps(dict(m, draft=True)))
+    repo.commit("init")
+    assert repo.accept("tune").stdout.strip() == "accept tune: no run history yet. Run: accept run --tier full"
+    for _ in range(3):
+        repo.accept("run", "--tier", "full")
+        repo.write("src/x.ts", str(time.time()))
+        repo.accept("run")
+    out = repo.accept("tune")
+    assert out.returncode == 0
+    lines = out.stdout.splitlines()
+    assert any(x.startswith("budget_s fast: none -> 5 (1.5x median") for x in lines)
+    assert any(x.startswith("budget_s slow: 500 -> 5") for x in lines)
+    assert any(x.startswith("budgets.routine_s: 300 -> 5") for x in lines)
+    assert any(x.startswith("budgets.full_s: 900 -> 5") for x in lines)
+    assert not any("full_usd" in x for x in lines)  # no spend measured: leave the cost budget alone
+    assert "review odd: check me" in lines
+    assert lines[-1] == "accept tune: 5 change(s) proposed, 1 item(s) need review. Apply with: accept tune --apply"
+    assert json.loads((repo.path / "accept.json").read_text())["items"][0].get("budget_s") is None
+    out = repo.accept("tune", "--apply")
+    assert out.stdout.splitlines()[-1] == "accept tune: applied 5 change(s); draft kept: 1 item(s) need review"
+    m = json.loads((repo.path / "accept.json").read_text())
+    assert m["draft"] is True and m["items"][0]["budget_s"] == 5 and m["budgets"]["routine_s"] == 5
+    m["items"][2].pop("review")
+    (repo.path / "accept.json").write_text(json.dumps(m))
+    out = repo.accept("tune", "--apply")
+    assert out.stdout.splitlines()[-1] == "accept tune: applied 0 change(s); draft cleared"
+    assert "draft" not in json.loads((repo.path / "accept.json").read_text())
+    assert repo.accept("tune").stdout.strip() == "accept tune: 0 change(s) proposed, 0 item(s) need review"
+
+
+def test_tune_flags_flaky(repo):
+    repo.manifest([item("f", "true", budget_s=5)])
+    repo.commit("init")
+    add_rows(repo, row(stamp(), "full", [res("f", "pass")], git_head="abc"),
+             row(stamp(), "full", [res("f", "fail")], git_head="abc"))
+    out = repo.accept("tune")
+    assert "flaky f: passed and failed at the same commit" in out.stdout
+
+
+# ---------------------------------------------------------------- gate
+
+def test_gate(repo):
+    repo.manifest([item("g", "true", tier="gate"), item("c", "test ! -e fail.flag", paths=["src/**"])])
+    repo.write("src/a.ts", "a")
+    repo.write(".gitignore", ".accept/\n")
+    repo.commit("init")
+    out = repo.accept("gate")
+    assert out.returncode == 1 and out.stdout.strip() == "accept gate: no changed-or-better run for this tree. Run: accept run"
+    assert repo.accept("run", "--tier", "gate").returncode == 0
+    assert repo.accept("gate").returncode == 1        # a gate run is not enough for the default tier
+    assert repo.accept("gate", "--tier", "gate").returncode == 0
+    assert repo.accept("run").returncode == 0
+    out = repo.accept("gate")
+    assert out.returncode == 0 and out.stdout.startswith("accept gate: ok (changed run ")
+    assert repo.accept("gate", "--tier", "full").stdout.strip() == \
+        "accept gate: no full run for this tree. Run: accept run --tier full"
+    # a change after the run invalidates it; committing exactly what was tested does not
+    repo.write("src/a.ts", "b")
+    assert repo.accept("gate").returncode == 1
+    assert repo.accept("run").returncode == 0
+    assert repo.accept("gate").returncode == 0
+    repo.commit("tested")
+    assert repo.accept("gate").returncode == 0
+    # a failing run for this tree is not a pass
+    repo.write("fail.flag", "x")
+    assert repo.accept("run").returncode == 1
+    out = repo.accept("gate")
+    assert out.returncode == 1 and "did not pass (fail)" in out.stdout and out.stdout.count("\n") == 1
+
+
+def test_gate_max_age_inconclusive_and_no_gate(repo):
+    repo.manifest([item("g", "true", tier="gate"), item("e", "echo 'usage limit'; exit 1", kind="eval", paths=["src/**"])])
+    repo.write("src/a.ts", "a")
+    repo.commit("init")
+    repo.write("src/a.ts", "b")
+    assert repo.accept("run").returncode == 3
+    out = repo.accept("gate")
+    assert out.returncode == 1 and "inconclusive" in out.stdout
+    # rewrite: a passing run two hours ago
+    rows = repo.history()
+    rows[-1]["items"] = [res("g"), res("e")]
+    rows[-1]["ts"] = stamp(2 / 24)
+    (repo.path / ".accept/history.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert repo.accept("gate").returncode == 0
+    out = repo.accept("gate", "--max-age-min", "60")
+    assert out.returncode == 1 and "in the last 60.0 min" in out.stdout
+    assert repo.accept("gate", "--max-age-min", "180").returncode == 0
+    # --no-gate run counts only with a passing gate run for the same tree
+    rows[-1]["no_gate"] = True
+    rows[-1]["items"] = [res("e")]
+    (repo.path / ".accept/history.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert repo.accept("gate").returncode == 1
+    assert repo.accept("run", "--tier", "gate").returncode == 0
+    assert repo.accept("gate").returncode == 0
+
+
+def test_gate_without_manifest(repo):
+    repo.commit("init")
+    out = repo.accept("gate")
+    assert out.returncode == 1 and "no accept.json" in out.stdout
+
+
+def test_gate_with_run_history_committed(repo):
+    repo.manifest([item("c", "true", paths=["src/**"])])
+    repo.write("src/a.ts", "a")
+    repo.commit("init")
+    repo.write("src/a.ts", "b")
+    assert repo.accept("run").returncode == 0
+    repo.commit("tested, history included")   # commits .accept/ as well
+    assert repo.accept("gate").returncode == 0
