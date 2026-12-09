@@ -1,6 +1,6 @@
 {
   "name": "acceptance-optimizer",
-  "description": "Marketplace for the acceptance-optimizer plugin. Add this directory (an unpacked download or a clone) as a local marketplace.",
+  "description": "Marketplace for the acceptance-optimizer plugin, which sits at the repository root. Add it from GitHub (ashishnag124/acceptance-optimizer), a clone or an unpacked download.",
   "owner": {
     "name": "acceptance-optimizer contributors",
     "url": "https://acceptance-optimizer.launchpa.dev"

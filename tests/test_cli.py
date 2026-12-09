@@ -959,6 +959,17 @@ def test_register_infers_cmd_kind_tier_paths(repo):
     assert "billing" not in repo.accept("check").stdout
 
 
+def test_register_refuses_files_outside_the_project(repo, tmp_path):
+    repo.manifest([item("unit", "true", tier="gate")])
+    repo.commit("init")
+    outside = tmp_path / "elsewhere" / "e2e" / "x.spec.ts"
+    outside.parent.mkdir(parents=True)
+    outside.write_text("import { test } from '@playwright/test'\n")
+    got = register(repo, str(outside))
+    assert [r["action"] for r in got.values()] == ["not_acceptance"]
+    assert [i["id"] for i in json.loads((repo.path / "accept.json").read_text())["items"]] == ["unit"]
+
+
 def test_register_text_output_and_cwd(repo):
     repo.manifest([])
     repo.write("tests/e2e/test_login.py", "import os\nURL = os.environ['BASE_URL']\nfrom app.auth import login\n")

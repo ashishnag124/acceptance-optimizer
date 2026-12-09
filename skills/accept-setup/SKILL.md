@@ -24,6 +24,7 @@ Goal: after this the user never thinks about their acceptance tests again. `acce
    - smoke: 2–4 scripted items on the core path; nothing that starts a model;
    - evals: narrow `paths` to agent-facing code; the command must pass `$ACCEPT_MAX_TURNS`/`$ACCEPT_MAX_USD` and print the JSON result;
    - long vendor waits: leave in `scheduled`; one large script: split into step items.
+   Edit `accept.json` directly and delete each `review` note you resolved (`accept tune --apply` keeps the draft flag while any remain).
    Collect what is a true judgement call (promotion branch, spend limits, which surface is "core", an ambiguous mapping) into ONE question with options and a default for each. Use AskUserQuestion if available. Ask nothing you can decide from the repo.
 4. Measured full run. First estimate it: `accept run --tier full --dry-run` lists items; time ≈ the profile's measured or budgeted seconds, cost ≤ evals × `max_usd`. If evals are listed, tell the user the estimate in one line before starting. Then `accept run --tier full` and read `.accept/last/summary.md`. Exit 1 on items that also fail on the main branch, or are clearly environmental (missing secret, vendor down): record them, do not fix the product. Exit 3: say what gave no verdict.
 5. `accept tune --apply` — budgets from the measured run, draft flag cleared when nothing needs review. No hand-editing of budgets.

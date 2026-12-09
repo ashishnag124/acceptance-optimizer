@@ -1249,13 +1249,16 @@ def cmd_run(args):
     if args.no_gate:
         record["no_gate"] = True
     if tier == "full" and s.get("auto_learn", True) is not False:
-        rules = learn_rules(m, history() + [record])  # this run's escapes, and any older ones still open
-        if rules:
-            record["learned"] = [{"id": r["id"], "paths": r["paths"]} for r in rules]
-            apply_learned(rules)
-            summary += "".join(f"- {learned_line(r)}\n" for r in rules)
-            (rundir / "summary.md").write_text(summary)
-            record["summary_bytes"] = (rundir / "summary.md").stat().st_size
+        try:  # learning is a bonus: a failure here must not lose the run record
+            rules = learn_rules(m, history() + [record])  # this run's escapes, and any older ones still open
+            if rules:
+                apply_learned(rules)
+                record["learned"] = [{"id": r["id"], "paths": r["paths"]} for r in rules]
+                summary += "".join(f"- {learned_line(r)}\n" for r in rules)
+        except Exception as e:
+            summary += f"- note: automatic learn failed ({e}); run: accept learn\n"
+        (rundir / "summary.md").write_text(summary)
+        record["summary_bytes"] = (rundir / "summary.md").stat().st_size
     (rundir / "result.json").write_text(json.dumps(record, indent=1))
     _point_last(rundir)
     with open(STATE / "history.jsonl", "a") as fh:
@@ -1736,7 +1739,10 @@ def cmd_register(args):
         try:
             rel = (p if p.is_absolute() else (Path.cwd() / p)).resolve().relative_to(ROOT.resolve()).as_posix()
         except ValueError:
-            rel = raw
+            rel = None  # outside the project: never an item
+        if rel is None:
+            out.append({"path": raw, "id": None, "action": "not_acceptance", "tier": None, "kind": None})
+            continue
         body = read(rel) if (ROOT / rel).is_file() else None
         row = {"path": rel, "id": None, "action": "not_acceptance", "tier": None, "kind": None}
         if body is None or not is_acceptance(rel, body):

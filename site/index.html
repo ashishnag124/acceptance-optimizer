@@ -30,27 +30,35 @@
   <p>Acceptance suites grow: browser tests, scripts against a deployed URL, evals that start a model session. Every small change then waits on all of it, and a coding agent runs the whole suite and reads every log after each edit. The time and the token bill grow with the suite, not with the change.</p>
 
   <h2 id="install">Install</h2>
+  <h3>Claude Code, from GitHub</h3>
+  <p>The source is on GitHub at <a href="https://github.com/ashishnag124/acceptance-optimizer">ashishnag124/acceptance-optimizer</a>, and the repository is its own plugin marketplace:</p>
+  <pre><code>claude plugin marketplace add ashishnag124/acceptance-optimizer
+claude plugin install acceptance-optimizer@acceptance-optimizer</code></pre>
+  <p>Inside a session, use <code>/plugin marketplace add ashishnag124/acceptance-optimizer</code> and <code>/plugin install acceptance-optimizer@acceptance-optimizer</code>.</p>
+
+  <h3>One-line installer: the CLI and the plugin, no git needed</h3>
   <p>macOS or Linux, no sudo:</p>
   <div class="install">
     <pre><code id="cmd">curl -fsSL __SITE_URL__/install.sh | bash</code></pre>
     <button class="copy" type="button" data-copy="cmd" hidden>Copy</button>
   </div>
-  <p>The script downloads <a href="acceptance-optimizer.tgz">acceptance-optimizer.tgz</a>, checks its SHA-256, unpacks it to <code>~/.acceptance-optimizer/__VERSION__</code> (with a <code>current</code> link), links <code>accept</code> into <code>~/.local/bin</code>, and, if the <code>claude</code> command is present, registers the Claude Code plugin from that folder as a local marketplace. Running it again upgrades in place. <a href="install.sh">Read the script first</a>.</p>
+  <p>The script downloads <a href="acceptance-optimizer.tgz">acceptance-optimizer.tgz</a>, checks its SHA-256, unpacks it to <code>~/.acceptance-optimizer/__VERSION__</code> (with a <code>current</code> link), links <code>accept</code>, <code>accept-eval</code> and <code>accept-wire</code> into <code>~/.local/bin</code>, and, if the <code>claude</code> command is present, registers the Claude Code plugin from that folder as a local marketplace. Running it again upgrades in place. <a href="install.sh">Read the script first</a>.</p>
   <p>Options go after <code>bash -s --</code>, for example <code>curl -fsSL __SITE_URL__/install.sh | bash -s -- --no-claude</code>:</p>
   <ul>
     <li><code>--no-claude</code> install the CLI only; do not touch Claude Code</li>
     <li><code>--dir DIR</code> install somewhere other than <code>~/.acceptance-optimizer</code></li>
+    <li><code>--bin-dir DIR</code> put the links somewhere other than <code>~/.local/bin</code></li>
     <li><code>--uninstall</code> remove the plugin registration, the links and the install folder</li>
     <li><code>--version</code> show the version the installer installs and the one installed</li>
   </ul>
 
   <h3>Then</h3>
   <ul>
-    <li>With Claude Code: open it in a project and run <code>/acceptance-optimizer:accept-setup</code>.</li>
+    <li>With Claude Code: open it in a project and run <code>/acceptance-optimizer:accept-setup</code>. If the project has acceptance tests and no plan, the first session says so once.</li>
     <li>Without Claude Code: <code>cd your-project &amp;&amp; accept scan &amp;&amp; accept plan</code>, then follow the review notes it prints.</li>
   </ul>
 
-  <h3>Install the plugin by hand</h3>
+  <h3>Install the plugin from the download</h3>
   <p>If you prefer not to pipe a script to bash, download and check the archive, then add the unpacked folder as a local marketplace (<a href="https://code.claude.com/docs/en/discover-plugins">Claude Code docs</a>):</p>
 <pre><code>curl -fsSLO __SITE_URL__/acceptance-optimizer.tgz
 curl -fsSLO __SITE_URL__/acceptance-optimizer.tgz.sha256
@@ -63,22 +71,23 @@ claude plugin install acceptance-optimizer@acceptance-optimizer</code></pre>
   <h2 id="how">How it works</h2>
   <ol class="steps">
     <li><strong>It notices.</strong> When a Claude Code session starts in a project that has acceptance tests but no plan, or a stale one, a script check adds one line to the session. Otherwise it stays silent. The check is a script and spends no tokens.</li>
-    <li><strong>One-command setup.</strong> <code>/acceptance-optimizer:accept-setup</code> scans the project, drafts <code>accept.json</code> (tiers, the source paths each test covers, budgets), asks only the judgement calls the script cannot make, and measures one full run. Changing your deploy script or CI needs your yes, once.</li>
+    <li><strong>One-command setup.</strong> <code>/acceptance-optimizer:accept-setup</code> scans the project, drafts <code>accept.json</code> (tiers, the source paths each test covers), asks only the judgement calls the script cannot make, measures one full run and sets budgets from it. Then it shows the exact diff that makes your deploy script and CI call <code>accept run</code> instead of the whole suite, and applies it only if you say yes, once, in one commit that it never pushes.</li>
     <li><strong>Runs only what the change needs.</strong> <code>accept run</code> runs the cheap gate first, then smoke tests, then only the items whose paths the diff touches, in parallel and within time and cost budgets. A file it cannot map runs every scripted item, and a full run before promotion is the backstop.</li>
-    <li><strong>Reports what it saved.</strong> <code>accept eval</code> reports the time and the tokens and dollars saved against running everything, and a score out of 10 that drops when a full run catches something selection skipped.</li>
+    <li><strong>Keeps the plan current.</strong> New acceptance tests are registered as they are written; a failure the full run catches after selection skipped it becomes a path rule automatically; budgets follow the run history (<code>accept tune</code>). No hand-editing.</li>
+    <li><strong>Reports what it saved.</strong> <code>accept eval</code> reports the time and the tokens and dollars saved against running everything, and a score out of 10 that is capped while a failure selection let through is unresolved.</li>
   </ol>
 
   <h3>What the demo showed (simulated)</h3>
-  <p>In the <strong>simulated</strong> demo project shipped with the docs (generated for the run: short Python checks and scaled-down waits, two hand-written model results and one real model call), routine changes used about 82% less test time and about 82% less test-run model spend than running the whole suite each time. The score was 4.0 out of 10, capped because a full run caught one test that selection had skipped (8.4 without that cap). These are not measurements on a real project. The full record is <code>docs/demo-walkthrough.md</code> in the download.</p>
+  <p>In the <strong>simulated</strong> demo project described in the docs (generated for the run: short Python checks and waits scaled down 60 times, two hand-written model results and one real model call), the old suite took 19.6 s per deploy. After setup, routine changes took a median of 2 s: about 84% less test time and about 89% less test-run model spend than running every item each time, over 9 routine runs. A full run caught one failure that selection had skipped; the rule was learned automatically and the next full run passed, so the score is 8.6 out of 10 (capped at 4 until then). These are not measurements on a real project. The full record is <code>docs/demo-walkthrough.md</code> in the download.</p>
 
   <h2 id="changes">What it changes in your repository, and how to undo it</h2>
   <table>
     <thead><tr><th>Change</th><th>Undo</th></tr></thead>
     <tbody>
       <tr><td><code>accept.json</code>, the plan (commit it)</td><td>Delete the file.</td></tr>
-      <tr><td><code>.accept/</code>, run logs and history (add it to <code>.gitignore</code>)</td><td>Delete the folder.</td></tr>
-      <tr><td>Setup: deploy script and CI call <code>accept run</code> instead of the whole suite, a git pre-push hook runs <code>accept check</code>. Shown as a diff and applied only after you agree, in one commit.</td><td>Revert that commit.</td></tr>
-      <tr><td>Optional, by the per-project installer: <code>scripts/accept</code>, the pre-push hook, <code>.github/workflows/accept.yml</code>, a section in <code>AGENTS.md</code></td><td>Delete those files and the section. It never overwrites a file that differs unless you pass <code>--force</code>.</td></tr>
+      <tr><td><code>.accept/</code>, run logs and history (kept out of git)</td><td>Delete the folder.</td></tr>
+      <tr><td>Setup (<code>accept wire</code>): your deploy script and CI call <code>accept run</code> instead of the whole suite; it adds a copy of the CLI under <code>scripts/</code>, a CI workflow running <code>accept check</code> and the gate tier, a git pre-push hook running <code>accept check</code>, and <code>.accept/</code> to <code>.gitignore</code>. Shown as a diff and applied only after you agree, in one commit, never pushed.</td><td>Before committing, <code>accept wire --undo</code> restores every file byte for byte and removes what it added. After, revert that commit.</td></tr>
+      <tr><td>Optional, by the per-project installer: <code>scripts/accept</code>, <code>accept-eval</code> and <code>accept-wire</code>, the pre-push hook, <code>.github/workflows/accept.yml</code>, a section in <code>AGENTS.md</code></td><td>Delete those files and the section. It never overwrites a file that differs unless you pass <code>--force</code>.</td></tr>
     </tbody>
   </table>
   <p>Outside your repositories it adds <code>~/.acceptance-optimizer/</code>, links in <code>~/.local/bin</code> and, with Claude Code, one marketplace and one plugin in your user settings. <code>--uninstall</code> removes all of them.</p>
@@ -91,7 +100,7 @@ claude plugin install acceptance-optimizer@acceptance-optimizer</code></pre>
   </ul>
 
   <h2 id="agents">Claude Code and other agents</h2>
-  <p><strong>Claude Code:</strong> installed as a plugin, it adds <code>accept</code> to the Bash tool's path, the setup and acceptance skills, an evaluator agent that returns a short report instead of logs, and hooks that keep new acceptance tests in the plan and remind the agent when it starts a broad run. They do nothing in a project without <code>accept.json</code>.</p>
+  <p><strong>Claude Code:</strong> installed as a plugin, it adds <code>accept</code> to the Bash tool's path, the setup and acceptance skills, an evaluator agent that returns a short report instead of logs, and hooks: one line at session start when the project's acceptance testing needs attention (at most once a day per project; a script check, about 120 ms), registering new acceptance tests as they are written, and a reminder when the agent starts a broad run. <code>ACCEPT_OPTIMIZER_HOOKS=0</code> turns them off.</p>
   <p><strong>Other agents and plain CI:</strong> the CLI works anywhere Python runs. The per-project installer copies it into a repository and can add the rules to <code>AGENTS.md</code>, the skill folder, the pre-push hook and a CI workflow:</p>
 <pre><code>sh ~/.acceptance-optimizer/current/install.sh --all --skill .agents/skills /path/to/repo</code></pre>
 
@@ -108,7 +117,7 @@ claude plugin install acceptance-optimizer@acceptance-optimizer</code></pre>
 </main>
 
 <footer>
-  <p>acceptance-optimizer v__VERSION__, early preview. Plugin docs: <a href="https://code.claude.com/docs/en/plugins">Claude Code plugins</a>.</p>
+  <p>acceptance-optimizer v__VERSION__, early preview. Source: <a href="https://github.com/ashishnag124/acceptance-optimizer">github.com/ashishnag124/acceptance-optimizer</a>. Plugin docs: <a href="https://code.claude.com/docs/en/plugins">Claude Code plugins</a>.</p>
 </footer>
 
 <script>

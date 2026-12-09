@@ -345,7 +345,8 @@ def test_build_substitutes_site_url_and_preview_image(site, tmp_path):
 
 
 def test_html_is_self_contained(site):
-    allowed = (SITE_URL + "/", SITE_URL + '"', "https://code.claude.com/docs/", "http://www.w3.org/2000/svg")
+    allowed = (SITE_URL + "/", SITE_URL + '"', "https://code.claude.com/docs/", "http://www.w3.org/2000/svg",
+               "https://github.com/ashishnag124/acceptance-optimizer")  # the source repository, linked on purpose
     for name in ("index.html", "404.html", "styles.css"):
         text = (site / name).read_text()
         for url in re.findall(r"""(?:https?:)?//[^\s"'<>)]+""", text):
@@ -358,6 +359,10 @@ def test_html_is_self_contained(site):
     # Honest status: early preview, simulated demo only, MIT.
     assert "Early preview" in html and "simulated" in html and "MIT" in html
     assert "/acceptance-optimizer:accept-setup" in html and "accept scan" in html
+    # GitHub first for Claude Code users, then the one-line installer
+    gh = html.index("claude plugin marketplace add ashishnag124/acceptance-optimizer")
+    assert gh < html.index(f"curl -fsSL {SITE_URL}/install.sh | bash")
+    assert "accept wire --undo" in html and "OWNER/" not in html
 
 
 def test_bootstrap_syntax():
