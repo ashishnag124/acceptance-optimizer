@@ -1,0 +1,4 @@
+__pycache__/
+.accept/
+*.pyc
+.pytest_cache/

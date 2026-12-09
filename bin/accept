@@ -1,0 +1,719 @@
+#!/usr/bin/env python3
+"""accept - acceptance testing fitted to this project.
+
+Reads the project (test files, git history, deploy scripts, measured run
+times), writes a manifest (accept.json), then selects and runs only what a
+change needs. Everything here is deterministic and spends no model tokens.
+
+  accept scan      profile the project -> .accept/profile.json
+  accept plan      draft accept.json from the profile
+  accept select    which items does this change need?
+  accept run       run a tier: gate | smoke | changed | full | scheduled
+  accept audit     where time and money go; what to demote or delete
+  accept check     CI gate: untracked acceptance tests, blown budgets
+"""
+import argparse, collections, json, os, re, signal, statistics, subprocess, sys, threading, time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+
+def _root():
+    try:
+        out = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+        if out.returncode == 0:
+            return Path(out.stdout.strip())
+    except OSError:
+        pass
+    return Path.cwd()
+
+
+ROOT = _root()
+MANIFEST = ROOT / "accept.json"
+STATE = ROOT / ".accept"
+SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "build", "__pycache__", ".next", "target", ".accept", "vendor"}
+CODE_EXT = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".rs", ".rb", ".java", ".kt", ".sh", ".sql"}
+
+TEST_RE = re.compile(r"(\.(test|spec|e2e)\.[cm]?[jt]sx?$)|((^|/)test_[^/]+\.py$)|(_test\.(py|go)$)")
+SCRIPT_RE = re.compile(r"(^|/)[^/]*(accept|e2e|smoke)[^/]*\.(sh|bash|py|[cm]?js|ts)$", re.I)
+E2E_PATH_RE = re.compile(r"(^|/)(e2e|acceptance|integration|playwright|cypress|smoke)(/|[-_.])|e2e", re.I)
+E2E_BODY_RE = re.compile(r"@playwright/test|cy\.visit|page\.goto|process\.env\.\w*URL|os\.environ[\[.(get]+.?\w*URL|\bcurl\s")
+LLM_RE = re.compile(
+    r"claude\s+(-p|--print)\b|@anthropic-ai/|claude[_-]agent[_-]sdk|from anthropic|import anthropic|"
+    r"from openai|import openai|new OpenAI\(|codex exec|gemini\s+-p\b")
+SLEEP_S = [re.compile(r"\bsleep\s+(\d+(?:\.\d+)?)([smh]?)\b"), re.compile(r"time\.sleep\(\s*(\d+(?:\.\d+)?)\s*\)")]
+SLEEP_MS = [re.compile(r"waitForTimeout\(\s*(\d[\d_]*)\s*\)"), re.compile(r"setTimeout\([^,()]*,\s*(\d[\d_]*)\s*\)"),
+            re.compile(r"\b(?:sleep|delay|wait)\(\s*(\d[\d_]{2,})\s*\)")]
+MCP_TOOL_RE = re.compile(r"\.(?:tool|registerTool)\(\s*[\"']([\w.-]+)[\"']")
+ROUTE_RE = re.compile(r"(?:\.|@\w+\.)(get|post|put|patch|delete)\(\s*[\"'](/[^\"']*)[\"']", re.I)
+DEPLOY_RE = re.compile(r"(^|/)(deploy|release|publish)[^/]*\.(sh|bash|py|[cm]?js|ts)$", re.I)
+TESTCMD_RE = re.compile(r"vitest|jest|pytest|npm (run )?test|pnpm (run )?test|yarn test|go test|cargo test|accept run")
+
+
+def die(msg, code=2):
+    print(f"accept: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def git(*args):
+    try:
+        out = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+        return out.stdout if out.returncode == 0 else ""
+    except OSError:
+        return ""
+
+
+def list_files():
+    out = git("ls-files", "-co", "--exclude-standard")
+    if out:
+        return [f for f in out.splitlines() if f and not (set(f.split("/")) & SKIP_DIRS) and (ROOT / f).is_file()]
+    files = []
+    for d, dirs, names in os.walk(ROOT):
+        dirs[:] = [x for x in dirs if x not in SKIP_DIRS]
+        files += [str((Path(d) / n).relative_to(ROOT)) for n in names]
+    return files
+
+
+def read(rel, limit=400_000):
+    try:
+        return (ROOT / rel).read_text(errors="ignore")[:limit]
+    except OSError:
+        return ""
+
+
+def glob_re(pat):
+    out, i = "", 0
+    while i < len(pat):
+        if pat.startswith("**/", i):
+            out, i = out + "(?:.*/)?", i + 3
+        elif pat.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif pat[i] == "*":
+            out, i = out + "[^/]*", i + 1
+        elif pat[i] == "?":
+            out, i = out + "[^/]", i + 1
+        else:
+            out, i = out + re.escape(pat[i]), i + 1
+    return re.compile(out + "$")
+
+
+def matches(path, globs):
+    return any(glob_re(g).match(path) for g in globs)
+
+
+def dir_key(path):
+    parts = path.split("/")
+    return "/".join(parts[:2]) if len(parts) > 2 else (parts[0] if len(parts) == 2 else "")
+
+
+def is_test(path):
+    return bool(TEST_RE.search(path) or SCRIPT_RE.search(path))
+
+
+def sleep_seconds(text):
+    total = 0.0
+    for rx in SLEEP_S:
+        for m in rx.finditer(text):
+            unit = m.group(2) if rx.groups > 1 else ""
+            total += float(m.group(1)) * {"m": 60, "h": 3600}.get(unit, 1)
+    for rx in SLEEP_MS:
+        for m in rx.finditer(text):
+            total += int(m.group(1).replace("_", "")) / 1000
+    return round(total, 1)
+
+
+def load_manifest():
+    if not MANIFEST.exists():
+        die("no accept.json here. Run `accept scan` then `accept plan`.")
+    try:
+        m = json.loads(MANIFEST.read_text())
+    except ValueError as e:
+        die(f"accept.json is not valid JSON: {e}")
+    ids = [i["id"] for i in m.get("items", [])]
+    dup = {x for x in ids if ids.count(x) > 1}
+    if dup:
+        die(f"duplicate item ids: {sorted(dup)}")
+    for it in m["items"]:
+        if it.get("tier") not in ("gate", "smoke", "change", "full", "scheduled"):
+            die(f"item {it['id']}: tier must be gate, smoke, change, full or scheduled")
+        if it.get("kind", "scripted") not in ("scripted", "eval"):
+            die(f"item {it['id']}: kind must be scripted or eval")
+    return m
+
+
+def history():
+    f = STATE / "history.jsonl"
+    if not f.exists():
+        return []
+    rows = []
+    for line in f.read_text().splitlines():
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            pass
+    return rows
+
+
+# ---------------------------------------------------------------- scan
+
+def cmd_scan(args):
+    files = list_files()
+    fset = set(files)
+    pkg = {}
+    if "package.json" in fset:
+        try:
+            pkg = json.loads(read("package.json"))
+        except ValueError:
+            pkg = {}
+    deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
+    scripts = pkg.get("scripts", {})
+    pytext = read("pyproject.toml") + read("requirements.txt") + read("requirements-dev.txt")
+
+    runners = []
+    for name in ("vitest", "jest", "@playwright/test", "cypress", "mocha"):
+        if name in deps:
+            runners.append(name)
+    if "pytest" in pytext or "pytest.ini" in fset or "conftest.py" in fset or any(f.endswith("conftest.py") for f in files):
+        runners.append("pytest")
+    if "go.mod" in fset:
+        runners.append("go test")
+    if "Cargo.toml" in fset:
+        runners.append("cargo test")
+
+    gate = []
+    if "tsconfig.json" in fset:
+        gate.append({"id": "typecheck", "cmd": "npx tsc --noEmit"})
+    unit_cmd = ("npx vitest run" if "vitest" in deps else "npx jest" if "jest" in deps else
+                "npm test" if "test" in scripts else "pytest -q" if "pytest" in runners else
+                "go test ./..." if "go test" in runners else "cargo test" if "cargo test" in runners else None)
+
+    src_dirs = sorted({dir_key(f) for f in files if Path(f).suffix in CODE_EXT and not is_test(f) and dir_key(f)})
+    tests, unit_files, unit_cases = [], 0, 0
+    for f in files:
+        if not is_test(f):
+            continue
+        body = read(f)
+        cases = len(re.findall(r"\b(?:it|test)\(|\bdef test_|\bfunc Test", body))
+        e2e = bool(SCRIPT_RE.search(f) or E2E_PATH_RE.search(f) or E2E_BODY_RE.search(body))
+        if not e2e:
+            unit_files, unit_cases = unit_files + 1, unit_cases + cases
+            continue
+        tests.append({"file": f, "cases": cases, "llm": bool(LLM_RE.search(body)),
+                      "sleep_s": sleep_seconds(body), "playwright": "@playwright/test" in body or "page.goto" in body})
+
+    # Which source directories historically change together with each acceptance file?
+    cochange = collections.defaultdict(collections.Counter)
+    commits_with = collections.Counter()
+    e2e_files = {t["file"] for t in tests}
+    for chunk in git("log", "-n", "400", "--name-only", "--pretty=format:@@@").split("@@@"):
+        names = [n for n in chunk.splitlines() if n.strip()]
+        dirs = {dir_key(n) for n in names if Path(n).suffix in CODE_EXT and not is_test(n) and dir_key(n)}
+        for n in names:
+            if n in e2e_files:
+                commits_with[n] += 1
+                for d in dirs:
+                    cochange[n][d] += 1
+    for t in tests:
+        f, n = t["file"], commits_with[t["file"]]
+        paths = [d for d, c in cochange[f].most_common(4) if c >= 2 and c / max(n, 1) >= 0.3]
+        tokens = {x for x in re.split(r"[^a-z0-9]+", Path(f).stem.lower()) if len(x) > 2}
+        paths += [d for d in src_dirs if d.split("/")[-1].lower() in tokens and d not in paths]
+        t["suggested_paths"] = [p + "/**" for p in paths]
+        t["path_evidence"] = "git co-change + name match" if paths else "none"
+
+    # Product surfaces, and whether any acceptance file mentions them.
+    e2e_text = "\n".join(read(t["file"]) for t in tests)
+    tools, routes = set(), set()
+    for f in files:
+        if Path(f).suffix in CODE_EXT and not is_test(f):
+            body = read(f, 200_000)
+            tools |= set(MCP_TOOL_RE.findall(body))
+            routes |= {f"{m.upper()} {p}" for m, p in ROUTE_RE.findall(body)}
+    uncovered_tools = sorted(t for t in tools if t not in e2e_text)
+    uncovered_routes = sorted(r for r in routes if r.split(" ", 1)[1] not in e2e_text)
+
+    deploy = []
+    for f in files:
+        if DEPLOY_RE.search(f):
+            deploy.append({"file": f, "runs_tests": bool(TESTCMD_RE.search(read(f)))})
+    if "deploy" in scripts:
+        deploy.append({"file": "package.json scripts.deploy", "runs_tests": bool(TESTCMD_RE.search(scripts["deploy"]))})
+    ci = []
+    for f in files:
+        if f.startswith(".github/workflows/") and f.endswith((".yml", ".yaml")):
+            body = read(f)
+            ci.append({"file": f, "path_filter": bool(re.search(r"^\s*paths(-ignore)?:", body, re.M)),
+                       "runs_tests": bool(TESTCMD_RE.search(body))})
+
+    always_full = [f for f in ("package-lock.json", "pnpm-lock.yaml", "yarn.lock", "poetry.lock", "uv.lock", "go.sum",
+                               "Cargo.lock", "Dockerfile") if f in fset]
+    always_full += [d + "/**" for d in (".github/workflows", "migrations", "prisma") if any(f.startswith(d + "/") for f in files)]
+
+    findings = []
+    for t in tests:
+        if t["sleep_s"] >= 60:
+            findings.append(f"{t['file']}: about {t['sleep_s']:.0f}s of fixed waits. Assert the configuration or poll with a deadline; keep the real wait on a schedule.")
+        if t["llm"]:
+            findings.append(f"{t['file']}: starts a model or agent session. Treat as an eval: run on agent-facing changes and before promotion, not on every deploy.")
+        if not t["suggested_paths"]:
+            findings.append(f"{t['file']}: no evidence for which source paths it covers. Map it by hand or it runs on every change.")
+    for d in deploy:
+        if not d["runs_tests"]:
+            findings.append(f"{d['file']}: deploys without running the unit tests first. The free tier should gate the upload.")
+    if tests and not any(c["path_filter"] for c in ci) and ci:
+        findings.append("CI workflows run on every change with no path filter.")
+    if uncovered_tools:
+        findings.append(f"{len(uncovered_tools)} MCP tool(s) are not mentioned by any acceptance file: {', '.join(uncovered_tools[:8])}")
+    if uncovered_routes:
+        findings.append(f"{len(uncovered_routes)} HTTP route(s) are not mentioned by any acceptance file (first few: {', '.join(uncovered_routes[:5])})")
+
+    profile = {"root": ROOT.name, "runners": runners, "gate": gate, "unit_cmd": unit_cmd,
+               "unit": {"files": unit_files, "cases": unit_cases}, "acceptance": tests, "source_dirs": src_dirs,
+               "surfaces": {"mcp_tools": sorted(tools), "routes": len(routes),
+                            "uncovered_tools": uncovered_tools, "uncovered_routes": uncovered_routes[:30]},
+               "deploy": deploy, "ci": ci, "always_full": always_full, "findings": findings}
+    STATE.mkdir(exist_ok=True)
+    (STATE / "profile.json").write_text(json.dumps(profile, indent=1))
+
+    print(f"project: {ROOT.name}   runners: {', '.join(runners) or 'none detected'}")
+    print(f"unit tier: {unit_files} files, {unit_cases} cases   command: {unit_cmd or 'none detected'}")
+    print(f"acceptance tier: {len(tests)} files, {sum(t['llm'] for t in tests)} start a model, "
+          f"{sum(t['sleep_s'] for t in tests):.0f}s of fixed waits in total")
+    for t in tests:
+        tag = "eval" if t["llm"] else "scripted"
+        print(f"  {t['file']}  [{tag}, {t['cases']} cases, waits {t['sleep_s']:.0f}s]  covers: {', '.join(t['suggested_paths']) or '?'}")
+    print(f"findings ({len(findings)}):")
+    for f in findings:
+        print(f"  - {f}")
+    print("profile written to .accept/profile.json. Next: accept plan")
+
+
+# ---------------------------------------------------------------- plan
+
+def item_cmd(t, profile):
+    f = t["file"]
+    if f.endswith((".sh", ".bash")):
+        return f"bash {f}"
+    if f.endswith(".py"):
+        return f"pytest -q {f}" if TEST_RE.search(f) else f"python3 {f}"
+    if f.endswith(".go"):
+        return f"go test ./{Path(f).parent}/..."
+    if t.get("playwright"):
+        return f"npx playwright test {f}"
+    if "vitest" in profile["runners"]:
+        return f"npx vitest run {f}"
+    if "jest" in profile["runners"]:
+        return f"npx jest {f}"
+    return f"node {f}"
+
+
+def cmd_plan(args):
+    pf = STATE / "profile.json"
+    if not pf.exists():
+        die("no profile. Run `accept scan` first.")
+    if MANIFEST.exists() and not args.force:
+        die("accept.json already exists. Edit it, or pass --force to redraft.")
+    p = json.loads(pf.read_text())
+    items = [{"id": g["id"], "cmd": g["cmd"], "tier": "gate", "kind": "scripted"} for g in p["gate"]]
+    if p["unit_cmd"]:
+        items.append({"id": "unit", "cmd": p["unit_cmd"], "tier": "gate", "kind": "scripted"})
+    seen = {i["id"] for i in items}
+    for t in p["acceptance"]:
+        base = re.sub(r"\.(test|spec|e2e)$", "", Path(t["file"]).stem)
+        iid, n = base, 2
+        while iid in seen:
+            iid, n = f"{base}-{n}", n + 1
+        seen.add(iid)
+        review = []
+        it = {"id": iid, "cmd": item_cmd(t, p), "tier": "change", "kind": "eval" if t["llm"] else "scripted",
+              "paths": t["suggested_paths"]}
+        if t["llm"]:
+            it.update(max_turns=35, max_usd=2)
+            review.append("Starts a model session. Confirm paths list only agent-facing code (tool text, prompts, templates).")
+            if not it["paths"]:
+                review.append("No paths: this eval runs only in the full tier until you map it.")
+        elif re.search(r"smoke|health|core", iid, re.I):
+            it["tier"] = "smoke"
+        if t["sleep_s"] >= 120:
+            it["tier"] = "scheduled"
+            review.append(f"About {t['sleep_s']:.0f}s of fixed waits: moved to scheduled. Add a fast config assertion to the change tier instead.")
+        if not t["suggested_paths"] and not t["llm"]:
+            review.append("No path evidence: runs on every change until mapped.")
+        if review:
+            it["review"] = review
+        items.append(it)
+    if not any(i["tier"] == "smoke" for i in items):
+        note = "No smoke tier chosen. Pick the 2-4 scripted items that prove the core path works and set their tier to smoke."
+    else:
+        note = "Check the smoke tier covers the core path and nothing else."
+    manifest = {"version": 1, "draft": True, "note": note,
+                "settings": {"lanes": 4, "eval_lanes": 2, "default_timeout_s": 900,
+                             "always_full": p["always_full"] + ["accept.json"],
+                             "ignore": ["**/*.md", "docs/**", "LICENSE", ".accept/**"],
+                             "inconclusive_patterns": ["usage limit", "rate limit", "rate_limit", "overloaded", "error_max_turns", "error_max_budget"],
+                             "locks": {}},
+                "budgets": {"routine_s": 300, "full_s": 900, "full_usd": 5},
+                "items": items}
+    MANIFEST.write_text(json.dumps(manifest, indent=2) + "\n")
+    gate_cmd = " && ".join(i["cmd"] for i in items if i["tier"] == "gate") or "(none)"
+    snippet = f"""## Acceptance testing (managed by accept.json)
+- Default to unit tests. Add an acceptance test only when no cheaper tier can catch the bug, and add it to accept.json with a tier and paths. `accept check` fails otherwise.
+- Before a deploy run `accept run --tier gate` ({gate_cmd}). After it run `accept run --no-gate`. Run `--tier full` only before a promotion.
+- Read `.accept/last/summary.md` and the logs of failed items only. Never read passing logs or transcripts.
+- No fixed sleeps or waits on a vendor's timer: poll with a deadline or assert the configuration.
+- A test that starts a model session is `kind: eval`. It never gates a routine deploy.
+"""
+    (STATE / "AGENTS.snippet.md").write_text(snippet)
+    by = collections.Counter(i["tier"] for i in items)
+    print(f"accept.json drafted: {len(items)} items " + ", ".join(f"{k}={v}" for k, v in by.items()))
+    print(note)
+    for i in items:
+        for r in i.get("review", []):
+            print(f"  review {i['id']}: {r}")
+    print("Instructions for the agent file are in .accept/AGENTS.snippet.md")
+    print("Next: fix the review notes, then `accept run --tier full` once to measure real durations.")
+
+
+# ---------------------------------------------------------------- select
+
+def changed_files(base):
+    names = set(git("diff", "--name-only", f"{base}...HEAD").splitlines()) if base else set()
+    for line in git("status", "--porcelain").splitlines():
+        names.add(line[3:].split(" -> ")[-1].strip('"'))
+    return sorted(n for n in names if n)
+
+
+def select(m, base):
+    """Return {item_id: reason} for the change tier, plus notes."""
+    s = m["settings"]
+    change = [i for i in m["items"] if i["tier"] == "change"]
+    files = [f for f in changed_files(base) if not matches(f, s.get("ignore", []))]
+    picked, notes = {}, []
+    if not files:
+        return picked, ["no relevant files changed: gate and smoke only"]
+    full = [f for f in files if matches(f, s.get("always_full", []))]
+    unmapped = []
+    for f in files:
+        hit = False
+        for i in change:
+            if matches(f, i.get("paths", [])) or f in i["cmd"].split():
+                picked.setdefault(i["id"], f"{f} matches")
+                hit = True
+        if not hit and not is_test(f) and f not in full:
+            unmapped.append(f)
+    if full or unmapped:
+        why = f"{full[0]} forces every scripted item" if full else f"{unmapped[0]} is not mapped to any item"
+        for i in change:
+            if i.get("kind", "scripted") == "scripted":
+                picked.setdefault(i["id"], why)
+        notes.append(why + (f" (+{len(full + unmapped) - 1} more)" if len(full + unmapped) > 1 else ""))
+    for i in change:
+        if i.get("kind", "scripted") == "scripted" and not i.get("paths") and i["id"] not in picked:
+            picked[i["id"]] = "item has no paths, so it runs on every change"
+    return picked, notes
+
+
+def cmd_select(args):
+    m = load_manifest()
+    picked, notes = select(m, args.base)
+    if args.json:
+        print(json.dumps({"items": picked, "notes": notes}))
+        return
+    always = [i["id"] for i in m["items"] if i["tier"] in ("gate", "smoke")]
+    print(f"always: {', '.join(always) or '(none)'}")
+    for iid, why in picked.items():
+        print(f"  + {iid}: {why}")
+    skipped = [i["id"] for i in m["items"] if i["tier"] == "change" and i["id"] not in picked]
+    print(f"skipped: {', '.join(skipped) or '(none)'}")
+    for n in notes:
+        print(f"note: {n}")
+
+
+# ---------------------------------------------------------------- run
+
+_locks = collections.defaultdict(threading.Lock)
+_lock_last = {}
+COST_RE = re.compile(r"(?:total_cost_usd\"?\s*[:=]\s*|ACCEPT_COST_USD=)([0-9]+(?:\.[0-9]+)?)")
+
+
+def run_item(it, rundir, s, stop_evals):
+    kind = it.get("kind", "scripted")
+    if kind == "eval" and stop_evals.is_set():
+        return {"id": it["id"], "outcome": "skipped", "s": 0, "usd": 0, "why": "an earlier eval hit a usage limit"}
+    lock = _locks[it["lock"]] if it.get("lock") else None
+    if lock:
+        lock.acquire()
+        gap = s.get("locks", {}).get(it["lock"], {}).get("spacing_s", 0)
+        wait = _lock_last.get(it["lock"], 0) + gap - time.time()
+        if wait > 0:
+            time.sleep(wait)
+        _lock_last[it["lock"]] = time.time()
+    try:
+        timeout = it.get("timeout_s") or (it["budget_s"] * 3 if it.get("budget_s") else s.get("default_timeout_s", 900))
+        env = dict(os.environ, ACCEPT_ITEM=it["id"], ACCEPT_RUN_DIR=str(rundir))
+        for k in ("max_turns", "max_usd"):
+            if k in it:
+                env["ACCEPT_" + k.upper()] = str(it[k])
+        log = rundir / f"{it['id']}.log"
+        t0, timed_out = time.time(), False
+        with open(log, "wb") as fh:
+            proc = subprocess.Popen(it["cmd"], shell=True, cwd=ROOT, stdout=fh, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+            try:
+                code = proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                timed_out, code = True, -1
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                proc.wait()
+        secs = round(time.time() - t0, 1)
+        text = log.read_text(errors="ignore")
+        usd = round(sum(float(x) for x in COST_RE.findall(text)), 2)
+        why = ""
+        if code == 0:
+            outcome = "pass"
+        elif timed_out:
+            outcome, why = ("inconclusive" if kind == "eval" else "fail"), f"timed out after {timeout:.0f}s"
+        elif code == 75:
+            outcome, why = "inconclusive", "item reported no verdict (exit 75)"
+        else:
+            outcome, why = "fail", f"exit {code}"
+            hit = next((p for p in s.get("inconclusive_patterns", []) if p.lower() in text[-4000:].lower()), None)
+            if kind == "eval" and hit:
+                outcome, why = "inconclusive", f"'{hit}' in output"
+                if "limit" in hit:
+                    stop_evals.set()
+        return {"id": it["id"], "outcome": outcome, "s": secs, "usd": usd, "why": why}
+    finally:
+        if lock:
+            lock.release()
+
+
+def cmd_run(args):
+    m = load_manifest()
+    s, items = m["settings"], m["items"]
+    by_id = {i["id"]: i for i in items}
+    notes, reasons = [], {}
+    if args.items:
+        want = [x for x in args.items.split(",") if x]
+        bad = [x for x in want if x not in by_id]
+        if bad:
+            die(f"unknown items: {bad}")
+        chosen = [by_id[x] for x in want]
+    elif args.rerun_failed:
+        last = STATE / "last" / "result.json"
+        if not last.exists():
+            die("no previous run to rerun.")
+        chosen = [by_id[r["id"]] for r in json.loads(last.read_text())["items"] if r["outcome"] != "pass" and r["id"] in by_id]
+        if not chosen:
+            print("nothing failed last time.")
+            return
+    else:
+        tiers = {"gate": ["gate"], "smoke": ["smoke"], "scheduled": ["scheduled"],
+                 "changed": ["gate", "smoke"], "full": ["gate", "smoke", "change", "full"]}[args.tier]
+        chosen = [i for i in items if i["tier"] in tiers]
+        if args.tier == "changed":
+            reasons, notes = select(m, args.base)
+            chosen += [by_id[x] for x in reasons]
+        if args.no_gate:
+            chosen = [i for i in chosen if i["tier"] != "gate"]
+    if args.dry_run:
+        for i in chosen:
+            print(f"{i['tier']:9} {i.get('kind', 'scripted'):8} {i['id']}  {reasons.get(i['id'], '')}")
+        for n in notes:
+            print(f"note: {n}")
+        return
+
+    stamp = time.strftime("%Y%m%dT%H%M%S")
+    rundir = STATE / "runs" / stamp
+    rundir.mkdir(parents=True, exist_ok=True)
+    stop_evals, results, t0 = threading.Event(), [], time.time()
+
+    def phase(group, lanes):
+        if not group:
+            return True
+        with ThreadPoolExecutor(max_workers=max(1, lanes)) as ex:
+            out = list(ex.map(lambda it: run_item(it, rundir, s, stop_evals), group))
+        results.extend(out)
+        return all(r["outcome"] == "pass" for r in out)
+
+    def skip(group, why):
+        results.extend({"id": i["id"], "outcome": "skipped", "s": 0, "usd": 0, "why": why} for i in group)
+
+    gate = [i for i in chosen if i["tier"] == "gate"]
+    smoke = [i for i in chosen if i["tier"] == "smoke"]
+    rest = [i for i in chosen if i["tier"] not in ("gate", "smoke")]
+    ok = True
+    for g in gate:  # cheapest first, one at a time, stop at the first failure
+        if ok:
+            ok = phase([g], 1)
+        else:
+            skip([g], "an earlier gate item failed")
+    if not ok:
+        skip(smoke + rest, "the gate failed")
+    elif not phase(smoke, s.get("lanes", 4)):
+        skip(rest, "smoke failed")
+    else:
+        scripted = [i for i in rest if i.get("kind", "scripted") == "scripted"]
+        evals = [i for i in rest if i.get("kind") == "eval"]
+        threads = [threading.Thread(target=phase, args=(scripted, s.get("lanes", 4))),
+                   threading.Thread(target=phase, args=(evals, s.get("eval_lanes", 2)))]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+
+    wall, usd = round(time.time() - t0, 1), round(sum(r["usd"] for r in results), 2)
+    tier = "custom" if (args.items or args.rerun_failed) else args.tier
+    lines = [f"# accept run {stamp}: tier {tier}, {wall}s, ${usd:.2f}", ""]
+    for r in results:
+        cost = f" ${r['usd']:.2f}" if r["usd"] else ""
+        lines.append(f"- {r['outcome'].upper():12} {r['id']}  {r['s']}s{cost}  {r['why']}".rstrip())
+    for n in notes:
+        lines.append(f"- note: {n}")
+    for r in results:
+        if r["outcome"] in ("fail", "inconclusive"):
+            tail = (rundir / f"{r['id']}.log").read_text(errors="ignore").splitlines()[-args.tail:]
+            lines += ["", f"## {r['id']} (last {len(tail)} lines of {rundir.relative_to(ROOT)}/{r['id']}.log)", "```", *tail, "```"]
+    summary = "\n".join(lines) + "\n"
+    record = {"ts": stamp, "tier": tier, "wall_s": wall, "usd": usd, "items": results}
+    (rundir / "summary.md").write_text(summary)
+    (rundir / "result.json").write_text(json.dumps(record, indent=1))
+    last = STATE / "last"
+    if last.is_symlink() or last.exists():
+        last.unlink()
+    last.symlink_to(rundir.relative_to(STATE))
+    with open(STATE / "history.jsonl", "a") as fh:
+        fh.write(json.dumps(record) + "\n")
+    print(summary, end="")
+    outcomes = {r["outcome"] for r in results}
+    sys.exit(1 if "fail" in outcomes else 3 if "inconclusive" in outcomes else 0)
+
+
+# ---------------------------------------------------------------- audit / check
+
+def item_stats(m):
+    stats = {i["id"]: {"runs": 0, "pass": 0, "fail": 0, "inconclusive": 0, "secs": [], "usd": 0.0} for i in m["items"]}
+    for row in history():
+        for r in row["items"]:
+            st = stats.get(r["id"])
+            if st and r["outcome"] in ("pass", "fail", "inconclusive"):
+                st["runs"] += 1
+                st[r["outcome"]] += 1
+                st["secs"].append(r["s"])
+                st["usd"] += r["usd"]
+    return stats
+
+
+def cmd_audit(args):
+    m = load_manifest()
+    stats, rows = item_stats(m), history()
+    if not rows:
+        die("no run history yet. Run `accept run --tier full` once to measure.")
+    profile = json.loads((STATE / "profile.json").read_text()) if (STATE / "profile.json").exists() else {"acceptance": []}
+    waits = {t["file"]: t["sleep_s"] for t in profile["acceptance"]}
+    total = sum(statistics.median(st["secs"]) for st in stats.values() if st["secs"]) or 1
+    print(f"{'item':24} {'tier':9} {'kind':8} {'median':>7} {'share':>6} {'budget':>7} {'$/run':>6}  runs p/f/i")
+    advice = []
+    for it in sorted(m["items"], key=lambda i: -(statistics.median(stats[i['id']]['secs']) if stats[i['id']]['secs'] else 0)):
+        st = stats[it["id"]]
+        if not st["secs"]:
+            print(f"{it['id']:24} {it['tier']:9} {it.get('kind', 'scripted'):8} {'-':>7}   never run")
+            continue
+        med = statistics.median(st["secs"])
+        print(f"{it['id']:24} {it['tier']:9} {it.get('kind', 'scripted'):8} {med:6.1f}s {med / total:6.0%} "
+              f"{str(it.get('budget_s', '-')):>7} {st['usd'] / st['runs']:6.2f}  {st['pass']}/{st['fail']}/{st['inconclusive']}")
+        if "budget_s" not in it:
+            advice.append(f"{it['id']}: set budget_s to {max(5, round(med * 1.5))} (1.5x the measured median).")
+        elif med > it["budget_s"] * 1.1:
+            advice.append(f"{it['id']}: median {med:.0f}s is over its {it['budget_s']}s budget. Speed it up or demote it.")
+        if st["runs"] >= 3 and st["pass"] == 0:
+            advice.append(f"{it['id']}: has never passed in {st['runs']} runs ({st['inconclusive']} without a verdict). It is not giving a signal: fix the check or remove it.")
+        if st["runs"] >= 10 and st["fail"] == 0 and it["tier"] in ("smoke", "change") and med / total > 0.1:
+            advice.append(f"{it['id']}: never failed in {st['runs']} runs and takes {med / total:.0%} of the time. Candidate to demote to the full tier.")
+        if it.get("kind") == "eval" and it["tier"] in ("gate", "smoke"):
+            advice.append(f"{it['id']}: an eval in the {it['tier']} tier spends tokens on every deploy. Move it to change or full.")
+        w = next((v for f, v in waits.items() if f in it["cmd"]), 0)
+        if w >= 30 and it["tier"] != "scheduled":
+            advice.append(f"{it['id']}: about {w:.0f}s of fixed waits in its source. Replace with a config assertion or a deadline poll.")
+    seen = {}
+    for it in m["items"]:
+        key = tuple(sorted(it.get("paths", [])))
+        if key and it["tier"] == "change":
+            if key in seen:
+                advice.append(f"{it['id']} and {seen[key]} cover the same paths. Check whether one makes the other redundant.")
+            seen[key] = it["id"]
+    for tier, key in (("changed", "routine_s"), ("full", "full_s")):
+        walls = [r["wall_s"] for r in rows if r["tier"] == tier]
+        if walls:
+            b = m.get("budgets", {}).get(key)
+            print(f"{tier} runs: {len(walls)}, median {statistics.median(walls):.0f}s, budget {b}s, median cost ${statistics.median([r['usd'] for r in rows if r['tier'] == tier]):.2f}")
+    print(f"advice ({len(advice)}):")
+    for a in advice:
+        print(f"  - {a}")
+
+
+def cmd_check(args):
+    m = load_manifest()
+    problems, warnings = [], []
+    cmds = " ".join(i["cmd"] for i in m["items"])
+    profile_tests = []
+    for f in list_files():
+        if is_test(f):
+            body = read(f)
+            if SCRIPT_RE.search(f) or E2E_PATH_RE.search(f) or E2E_BODY_RE.search(body):
+                profile_tests.append(f)
+    for f in profile_tests:
+        if f not in cmds and str(Path(f).parent) not in cmds.split():
+            problems.append(f"{f} is an acceptance test with no item in accept.json. Give it a tier and paths.")
+    stats = item_stats(m)
+    for it in m["items"]:
+        secs = stats[it["id"]]["secs"][-5:]
+        if secs and it.get("budget_s") and statistics.median(secs) > it["budget_s"] * 1.1:
+            problems.append(f"{it['id']}: median {statistics.median(secs):.0f}s over its last {len(secs)} runs exceeds the {it['budget_s']}s budget.")
+        if it.get("kind") == "eval" and it["tier"] in ("gate", "smoke"):
+            problems.append(f"{it['id']}: evals may not sit in the {it['tier']} tier.")
+    rows = history()
+    for tier, key, cost_key in (("changed", "routine_s", None), ("full", "full_s", "full_usd")):
+        recent = [r for r in rows if r["tier"] == tier][-5:]
+        b = m.get("budgets", {})
+        if recent and b.get(key) and statistics.median(r["wall_s"] for r in recent) > b[key] * 1.1:
+            problems.append(f"{tier} runs: median {statistics.median(r['wall_s'] for r in recent):.0f}s exceeds the {b[key]}s budget.")
+        if recent and cost_key and b.get(cost_key) and statistics.median(r["usd"] for r in recent) > b[cost_key] * 1.1:
+            problems.append(f"{tier} runs: median ${statistics.median(r['usd'] for r in recent):.2f} exceeds the ${b[cost_key]} budget.")
+    if m.get("draft"):
+        warnings.append("accept.json is still marked draft. Review it and remove the draft flag.")
+    for w in warnings:
+        print(f"warning: {w}")
+    for p in problems:
+        print(f"FAIL: {p}")
+    print(f"accept check: {len(problems)} problem(s), {len(warnings)} warning(s)")
+    sys.exit(1 if problems else 0)
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="accept", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("scan").set_defaults(fn=cmd_scan)
+    p = sub.add_parser("plan")
+    p.add_argument("--force", action="store_true")
+    p.set_defaults(fn=cmd_plan)
+    p = sub.add_parser("select")
+    p.add_argument("--base", default=None, help="git ref to diff against (uncommitted changes are always included)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_select)
+    p = sub.add_parser("run")
+    p.add_argument("--tier", choices=["gate", "smoke", "changed", "full", "scheduled"], default="changed")
+    p.add_argument("--base", default=None)
+    p.add_argument("--items", help="comma-separated item ids")
+    p.add_argument("--rerun-failed", action="store_true")
+    p.add_argument("--no-gate", action="store_true")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--tail", type=int, default=20, help="log lines to show for each failed item")
+    p.set_defaults(fn=cmd_run)
+    sub.add_parser("audit").set_defaults(fn=cmd_audit)
+    sub.add_parser("check").set_defaults(fn=cmd_check)
+    args = ap.parse_args()
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()
