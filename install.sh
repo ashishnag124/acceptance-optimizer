@@ -5,10 +5,10 @@
 #
 #   sh install.sh [options] [TARGET]      TARGET defaults to the current directory
 #
-#   --bin-dir DIR   where to copy accept and accept-eval, relative to TARGET (default: scripts)
+#   --bin-dir DIR   where to copy accept, accept-eval and accept-wire, relative to TARGET (default: scripts)
 #   --hook          install the git pre-push hook that runs `accept check`
 #   --workflow      install .github/workflows/accept.yml
-#   --skill DIR     copy the acceptance skill to TARGET/DIR/acceptance (e.g. .agents/skills)
+#   --skill DIR     copy the acceptance and accept-setup skills to TARGET/DIR/ (e.g. .agents/skills)
 #   --agents-md     append the generic acceptance rules to TARGET/AGENTS.md (once)
 #   --all           --hook --workflow --agents-md
 #   --force         overwrite files that exist and differ
@@ -72,11 +72,13 @@ trap 'rm -rf "$TMP"' EXIT
 render() { sed "s#scripts/accept#$BIN_DIR/accept#g" "$1" > "$2"; }
 
 put "$SRC/bin/accept" "$TARGET/$BIN_DIR/accept" 755
-if [ -f "$SRC/bin/accept-eval" ]; then
-  put "$SRC/bin/accept-eval" "$TARGET/$BIN_DIR/accept-eval" 755
-else
-  echo "missing    $BIN_DIR/accept-eval (not in this copy of acceptance-optimizer)"
-fi
+for f in accept-eval accept-wire; do
+  if [ -f "$SRC/bin/$f" ]; then
+    put "$SRC/bin/$f" "$TARGET/$BIN_DIR/$f" 755
+  else
+    echo "missing    $BIN_DIR/$f (not in this copy of acceptance-optimizer)"
+  fi
+done
 
 if [ "$HOOK" -eq 1 ]; then
   if hooks=$(git -C "$TARGET" rev-parse --git-path hooks 2>/dev/null); then
@@ -95,7 +97,9 @@ if [ "$WORKFLOW" -eq 1 ]; then
 fi
 
 if [ -n "$SKILL_DIR" ]; then
-  put "$SRC/skills/acceptance/SKILL.md" "$TARGET/${SKILL_DIR%/}/acceptance/SKILL.md"
+  for sk in acceptance accept-setup; do
+    put "$SRC/skills/$sk/SKILL.md" "$TARGET/${SKILL_DIR%/}/$sk/SKILL.md"
+  done
 fi
 
 if [ "$AGENTS" -eq 1 ]; then

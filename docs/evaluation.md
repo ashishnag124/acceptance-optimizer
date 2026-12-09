@@ -106,6 +106,7 @@ Only runs with a summary size and a size for every executed item's log are count
 ## Quality
 
 - **Escape.** A failure of a `change`-tier item X in a `full` or `scheduled` run F is an escape when (1) X's last execution before F passed, and (2) at least one routine run strictly between that pass and F left X out by selection and recorded no failing item. "Left out by selection" is `X in skipped_by_selection`; for older rows without that field, X is absent from the run's items. Condition (2) requires a routine run that would have let a change through. This is conservative: it does not count failures with no earlier pass, failures caught by a routine run, or failures of full-only items. It does not prove the skipped change caused the failure; an environment problem in F also counts. Escapes are counted when F is in the window.
+- **Resolved escape.** An escape is *learned* when a path rule for it exists: a run record from F on lists the item under `learned` (written when a full run learns automatically), or the item's `paths` in `accept.json` now match a file one of the skipping routine runs changed (`changed_paths`; this covers `accept learn` run by hand and a rule written by hand). It is *resolved* when it is learned and a full run after F (after the learning run, when that is recorded) passed the item. A resolved escape still counts against the quality sub-score; it no longer caps the total (see Score). Rows without `changed_paths` (older history) can only be resolved through a recorded `learned`.
 - **Inconclusive rate.** Inconclusive executions / executions, in the window.
 - **No verdict.** Items whose every execution was inconclusive. **Never run**: items with no execution.
 - **Flaky.** Items with both `pass` and `fail` at the same `git_head`, counting full and scheduled runs only. Routine runs at one head often differ by uncommitted edits (the fail-then-fix loop), so they are excluded. "Not recorded" when no run has `git_head`.
@@ -129,7 +130,7 @@ All sub-scores are clamped to 0..10. The total is the weighted mean over the sub
 
 | Cap | When |
 |---|---|
-| 4 | any escape in the window |
+| 4 | any unresolved escape in the window (an escape whose rule is not learned, or learned but not yet followed by a full run that passed the item) |
 | 5 | no full run in history |
 | 6 | more than 40 routine runs since the last full run |
 | quality + 3 | always (savings cannot carry a weak quality score) |
@@ -143,7 +144,7 @@ Cost is scored on dollars (measured), not on agent-context tokens (estimated).
 
 ### Actions
 
-The script builds candidate actions from its findings (escapes, missing full runs, no-verdict and flaky items, high inconclusive rate, evals in gate/smoke, budget overruns, untracked files, missing budgets, the draft flag, the routine eval that costs most). For each it recomputes the score with that finding removed and prints the difference as the expected gain. Two gains rest on assumptions, which the action text states: an escape's gain applies only once that run is outside the `--since` window (the default window is all runs, so an escape caps the score until you narrow it), and the eval action assumes narrower paths make it run half as often. Actions with no score effect (an item never run) and "collect more runs" follow the ones that raise the score. The top three are printed.
+The script builds candidate actions from its findings (escapes, missing full runs, no-verdict and flaky items, high inconclusive rate, evals in gate/smoke, budget overruns, untracked files, missing budgets, the draft flag, the routine eval that costs most). For each it recomputes the score with that finding removed and prints the difference as the expected gain. For an unresolved escape the action is `accept learn` then `accept run --tier full` (or only the full run, when the rule is already learned), and its gain is the cap lifting. The eval action rests on an assumption, which its text states: narrower paths make it run half as often. Budget actions point to `accept tune --apply`. Actions with no score effect (an item never run) and "collect more runs" follow the ones that raise the score. The top three are printed.
 
 ## Worked example
 
@@ -164,6 +165,6 @@ History: two full runs (unit 20 s, smoke 40 s, api 200 s, ui 300 s, judge 500 s 
 
 **Score.** time `10 * 0.788 / 0.9 = 8.75`; cost `10 * 0.75 / 0.9 = 8.33` (the smaller of 75.0% and 94.2%); quality 10 (no escapes, 4 routine runs since a full run); reliability 10 (20 executions, none inconclusive); hygiene `10 - 2 * 1/5 = 9.6` (`vendor` has no `budget_s`). Weighted: `0.25*8.75 + 0.20*8.33 + 0.30*10 + 0.15*10 + 0.10*9.6 = 9.31`; the only cap (quality + 3 = 13) does not bind; **9.3/10**, final.
 
-If `api` then fails in a full run after C2 (it passed in C1, and C2 left it out and had no failures), that is one escape: quality drops to 6, and the total is capped at **4.0** although the weighted mean is 8.0.
+If `api` then fails in a full run after C2 (it passed in C1, and C2 left it out and had no failures), that is one escape: quality drops to 6, and the total is capped at **4.0** although the weighted mean is 8.0. Once the rule is learned (the full run records `learned`, or `api`'s paths now cover what C2 changed) and a later full run passes `api`, the escape is resolved: quality stays 6, the cap of 4 lifts, and the total is the weighted mean capped at quality + 3 = 9.
 
 The tests in `tests/test_eval.py` check these numbers.

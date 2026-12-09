@@ -468,7 +468,7 @@ def status(state, message="", **kw):
     (status("draft", "accept.json is still a draft."), ["still a draft", "accept-setup"]),
     (status("stale", "2 acceptance tests are not in accept.json.", untracked=["e2e/a.spec.ts", "e2e/b.spec.ts"]),
      ["accept register e2e/a.spec.ts e2e/b.spec.ts"]),
-    (status("stale", "An escape is unresolved.", open_escapes=["esc-1"]), ["accept audit"]),
+    (status("stale", "An escape is unresolved.", open_escapes=["esc-1"]), ["accept learn"]),
     (status("stale", "No full run for 9 days.", days_since_full=9, runs_since_full=40), ["accept run --tier full"]),
     (status("ok", "accept.json is fine but the deploy script does not call accept run.", wired=False), ["accept wire"]),
 ])
@@ -494,12 +494,33 @@ def test_session_start_speaks_when_needed(tmp_path, st, expect):
     status("ok", "All good."),
     status("unplanned", ""),
     status("stale", "   "),
-    status("ok", "", wired=False),
     status("mystery", "Something new."),
 ])
 def test_session_start_silent_otherwise(tmp_path, st):
     tmp = project(tmp_path)
     assert session(tmp, stub(tmp_path, st)) == (0, "", "")
+
+
+def test_session_start_ok_but_unwired_speaks_without_a_message(tmp_path):
+    tmp = project(tmp_path)
+    note = context(session(tmp, stub(tmp_path, status("ok", "", wired=False)))[1], "SessionStart")
+    assert "accept wire" in note and "unasked" in note
+
+
+@pytest.mark.parametrize("st,fix", [
+    (status("unplanned", "x", summary="4 acceptance tests, no plan (accept.json).",
+            fix="/acceptance-optimizer:accept-setup in Claude Code, or: accept scan && accept plan"), "accept-setup"),
+    (status("stale", "x", summary="1 acceptance test is not in accept.json.", fix="accept register e2e/a.spec.ts",
+            untracked=["e2e/a.spec.ts"]), "accept register e2e/a.spec.ts"),
+    (status("stale", "x", summary="api failed in a full run after selection skipped it.", fix="accept learn",
+            open_escapes=["api"]), "accept learn"),
+])
+def test_session_start_names_the_fix_once(tmp_path, st, fix):
+    """The note is the status summary plus one instruction; the command appears once, not in both."""
+    tmp = project(tmp_path, manifest=None if st["state"] == "unplanned" else MANIFEST)
+    note = context(session(tmp, stub(tmp_path, st))[1], "SessionStart")
+    assert note.startswith("acceptance-optimizer: " + st["summary"])
+    assert note.count(fix) == 1 and "accept scan" not in note
 
 
 def test_session_start_once_per_day_per_state_and_message(tmp_path, clean_env):

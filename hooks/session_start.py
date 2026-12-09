@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """SessionStart hook: tell the agent, in one line, when the project's acceptance testing needs attention.
 
-Runs `accept status --json` (2 s limit) in the project and, only when its `message` is non-empty and the
-state calls for it, adds the message plus a short instruction as context for the model:
+Runs `accept status --json` (2 s limit) in the project and, only when the state calls for it, adds the
+status `summary` (what is wrong) plus a short instruction that names the fix once, as context for the model:
   - unplanned: acceptance tests but no accept.json -> mention /acceptance-optimizer:accept-setup once;
   - draft:     a plan still marked draft            -> name the command that finishes it;
   - stale:     untracked tests, no recent full run or an open escape -> name the fixing command(s);
   - ok, but `wired` is false                         -> suggest `accept wire` once.
-Silent for `none`, for `ok` otherwise, and for anything it cannot read. The same state and message are
+Silent for `none`, for `ok` otherwise, and for anything it cannot read. The same state and summary are
 shown at most once per project per day (a stamp in .accept/ if that directory exists, otherwise in the
 plugin data or user cache directory; .accept/ is never created here).
 
@@ -34,23 +34,21 @@ def _quote(paths, n=3):
 
 
 def instruction(st):
+    """What the model should do with the note. Names the fix once; the status summary above it never does."""
     state = st.get("state")
     if state == "unplanned":
         return (f"Tell the user this once, in one sentence, and offer {SETUP} to set it up "
                 "(it can cut their acceptance-test time); do not start it unless they ask.")
     if state == "draft":
-        return (f"Fix: finish the plan with {SETUP} (or review accept.json and remove its draft flag); "
+        return (f"Fix: finish the plan with {SETUP} (or review accept.json and run `accept tune --apply`); "
                 "mention this once and do not start it unasked.")
     if state == "stale":
-        fixes = []
-        untracked = st.get("untracked") or []
-        if untracked:
-            fixes.append(f"`accept register {_quote(untracked)}`")
-        if st.get("open_escapes"):
-            fixes.append("`accept audit`")
-        if not fixes:
-            fixes.append("`accept run --tier full`")
-        return f"Fix: {' and '.join(fixes)}; mention this once and do not run it unasked."
+        fix = st.get("fix")
+        if not fix:  # an older `accept status` without the fix field
+            untracked = st.get("untracked") or []
+            fix = (f"accept register {_quote(untracked)}" if untracked else
+                   "accept learn" if st.get("open_escapes") else "accept run --tier full")
+        return f"Fix: `{fix}`; mention this once and do not run it unasked."
     if state == "ok" and st.get("wired") is False:
         return ("Suggest `accept wire` once, in one sentence, so the deploy script and CI call `accept run`; "
                 "do not run it unasked.")
@@ -70,7 +68,10 @@ def decide(data):
     st = json.loads(res[1])
     if not isinstance(st, dict):
         return None
-    message = " ".join(str(st.get("message") or "").split())
+    # summary: what is wrong, without the fix (the instruction below names it); message: older `accept status`
+    message = " ".join(str(st.get("summary") or st.get("message") or "").split())
+    if not message and st.get("state") == "ok" and st.get("wired") is False:
+        message = "accept.json is in use, but no deploy script or CI file calls `accept run`."
     if not message:
         return None
     todo = instruction(st)

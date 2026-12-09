@@ -622,6 +622,31 @@ def test_classification(mod):
     assert mod.sleep_seconds("await sleep(1500)", "t.ts") == 1.5
 
 
+@pytest.mark.parametrize("path,body,want", [
+    ("tests/test_api.py", "import os\nURL = os.environ['BASE_URL']\n", True),
+    ("tests/test_api.py", "BASE = os.environ.get('BASE_URL', 'http://x')\n", True),
+    ("tests/test_health.py", "def test_h():\n    subprocess.run(f\"curl -fsS {B}/health\", shell=True)\n", True),
+    ("tests/test_ui.py", "def test_x(page):\n    page.goto('/')\n", True),
+    ("src/a.test.ts", "import { test } from '@playwright/test'\n", True),
+    ("src/a.test.ts", "const { test } = require(\"@playwright/test\")\n", True),
+    ("src/a.test.ts", "cy.visit('/')\n", True),
+    ("src/a.test.ts", "execSync(`curl ${u}/health`)\n", True),
+    ("src/h.test.mjs", "await $`curl ${B}/health`\n", True),
+    ("src/a.test.ts", "const u = process.env.API_URL\n", True),
+    ("tests/test_cli.py", "repo.write('e2e/x.spec.ts', \"page.goto('/')\")\n", False),
+    ("tests/test_cli.py", "repo.write('e2e/a.sh', 'curl x')\n", False),
+    ("tests/test_cli.py", "CMD = 'curl -fsS http://x/health'\n", False),
+    ("tests/test_cli.py", "assert f\"curl -fsSL {X}/install.sh | bash\" in html\n", False),
+    ("tests/test_cli.py", "x = \'\'\'import os\nos.environ['BASE_URL']\n\'\'\'\n", False),
+    ("tests/test_cli.py", "# page.goto in a comment\n", False),
+    ("src/a.test.ts", "// page.goto('/')\nconst s = \"import { test } from '@playwright/test'\"\n", False),
+    ("tests/test_db.py", "u = os.environ['DATABASE_URL']\n", False),
+])
+def test_body_markers_count_in_code_not_in_fixture_strings(mod, path, body, want):
+    assert mod.body_says_e2e(path, body) is want
+    assert mod.is_acceptance(path, body) is want
+
+
 def test_safe_name(mod):
     assert mod.safe_name("unit") == "unit"
     assert mod.safe_name("a/b") != mod.safe_name("a_b")
@@ -724,7 +749,8 @@ def status(repo):
     assert out.returncode == 0, out.stderr
     res = json.loads(out.stdout)
     assert set(res) == {"state", "acceptance_files", "untracked", "runs_since_full", "days_since_full",
-                        "open_escapes", "wired", "message"}
+                        "open_escapes", "wired", "summary", "fix", "message"}
+    assert res["message"] == (f"{res['summary']} Run: {res['fix']}" if res["fix"] else res["summary"])
     return res
 
 
@@ -764,7 +790,8 @@ def test_status_none_and_unplanned(repo):
     repo.write("e2e/cart.spec.ts", "import { test } from '@playwright/test'\n")
     got = status(repo)
     assert got["state"] == "unplanned" and got["acceptance_files"] == 2 and got["wired"] is None
-    assert got["message"] == "2 acceptance tests, no plan. Run /acceptance-optimizer:accept-setup to optimise them."
+    assert got["summary"] == "2 acceptance tests, no plan (accept.json)."
+    assert got["fix"] == "/acceptance-optimizer:accept-setup in Claude Code, or: accept scan && accept plan"
     assert plain_status(repo) == got["message"] + "\n"
 
 
@@ -792,10 +819,38 @@ def test_status_draft_stale_ok_and_wired(repo):
     got = status(repo)
     assert got["state"] == "stale" and got["untracked"] == ["e2e/new flow.spec.ts"]
     assert got["message"] == "1 acceptance test is not in accept.json. Run: accept register 'e2e/new flow.spec.ts'"
+    assert got["fix"] == "accept register 'e2e/new flow.spec.ts'"
     for n in range(12):
         repo.write(f"e2e/a_very_long_name_for_a_browser_test_{n}.spec.ts", "import { test } from '@playwright/test'\n")
     got = status(repo)
     assert len(got["untracked"]) == 13 and len(got["message"]) <= 160 and "accept status --json" in got["message"]
+
+
+@pytest.mark.parametrize("rel,text,wired", [
+    ("deploy.sh", "#!/bin/sh\nscripts/accept run --no-gate\nrsync -a dist/ host:\n", True),
+    (".github/workflows/ci.yml", "jobs:\n  t:\n    steps:\n      - run: python3 scripts/accept run --tier gate\n", True),
+    ("package.json", '{"scripts": {"deploy": "\\"$(git rev-parse --show-toplevel)/scripts/accept\\" gate && wrangler deploy"}}', True),
+    ("Makefile", "deploy:\n\taccept run\n", True),
+    ("deploy.sh", "#!/bin/sh\nbash e2e/acceptance.sh\n", False),
+    ("docs/notes.md", "we call accept run in deploy\n", False),   # prose is not wiring
+])
+def test_status_wired_from_committed_files(repo, rel, text, wired):
+    """A fresh clone has no .accept/wire.json (.accept/ is ignored), so wiring is read from the files themselves."""
+    repo.write("tests/e2e/login_e2e.sh", "curl -sf $BASE_URL\n")
+    repo.manifest([item("login", "bash tests/e2e/login_e2e.sh", paths=["src/**"])])
+    repo.write(rel, text)
+    repo.commit("init")
+    assert status(repo)["wired"] is wired
+
+
+def test_status_on_a_cli_repo_whose_unit_tests_mention_e2e_markers(repo):
+    """Unit tests of a CLI write browser and curl snippets into fixtures; they are not acceptance tests."""
+    repo.write("tests/test_cli.py", "def test_x(tmp_path):\n    (tmp_path / 'a.spec.ts').write_text(\"page.goto('/')\")\n"
+               "    w('e2e/run.sh', 'curl $BASE_URL')\n    assert f\"curl -fsSL {U}/install.sh\" in html\n"
+               "    src = \"import os\\nos.environ['BASE_URL']\\n\"  # page.goto in a comment\n")
+    repo.commit("init")
+    got = status(repo)
+    assert got["state"] == "none" and got["acceptance_files"] == 0
 
 
 def test_status_staleness_thresholds(repo):
@@ -980,7 +1035,7 @@ def test_auto_learn_off_then_accept_learn(repo):
     assert got["message"] == "api failed in a full run after selection skipped it. Run: accept learn"
     before = (repo.path / "accept.json").read_text()
     out = repo.accept("learn", "--dry-run")
-    assert out.stdout.startswith("would learned: api now also runs on src/lib/**")
+    assert out.stdout.startswith("would learn: api now also runs on src/lib/**")
     assert (repo.path / "accept.json").read_text() == before
     out = repo.accept("learn")
     assert out.returncode == 0 and out.stdout.startswith("learned: api now also runs on src/lib/**")

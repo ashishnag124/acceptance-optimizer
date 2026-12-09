@@ -90,7 +90,7 @@ def test_detects_suite_in_shell_package_make_and_workflow(proj):
     assert "+\t@scripts/accept run\n" in d
     assert "+      - run: python3 scripts/accept run\n" in d
     assert "+          python3 scripts/accept run --tier full\n" in d
-    assert {i["file"] for i in r["install"]} >= {"scripts/accept", "scripts/accept-eval", ".git/hooks/pre-push",
+    assert {i["file"] for i in r["install"]} >= {"scripts/accept", "scripts/accept-eval", "scripts/accept-wire", ".git/hooks/pre-push",
                                                  ".github/workflows/accept.yml"}
 
 
@@ -225,3 +225,37 @@ def test_no_recursion_when_an_item_runs_the_deploy_script(repo):
     repo.commit()
     r = plan(repo)
     assert r["edits"] == [] and "call itself" in r["review"][0]["why"]
+
+
+def test_apply_ignores_dot_accept_and_undo_restores_gitignore(proj):
+    # no .gitignore: one is installed, and undo removes it
+    r = plan(proj)
+    assert ".gitignore" in {i["file"] for i in r["install"]}
+    assert wire(proj, "--apply").returncode == 0
+    assert (proj.path / ".gitignore").read_text() == ".accept/\n"
+    assert proj.git("status", "--porcelain", "--", ".accept") == ""
+    assert wire(proj, "--undo").returncode == 0 and not (proj.path / ".gitignore").exists()
+    # an existing .gitignore without .accept/ gets one line appended; undo restores it byte for byte
+    proj.write(".gitignore", "node_modules")
+    proj.commit("gi")
+    r = plan(proj)
+    assert any(e["file"] == ".gitignore" and e["line"] == 2 for e in r["edits"])
+    assert wire(proj, "--apply").returncode == 0
+    assert (proj.path / ".gitignore").read_text() == "node_modules\n.accept/\n"
+    assert wire(proj, "--undo").returncode == 0 and (proj.path / ".gitignore").read_text() == "node_modules"
+    # already ignored: no change
+    proj.write(".gitignore", "/.accept\n")
+    proj.commit("gi2")
+    r = plan(proj)
+    assert not any(e["file"] == ".gitignore" for e in r["edits"]) and ".gitignore" not in {i["file"] for i in r["install"]}
+
+
+def test_in_repo_copy_without_templates_says_so(proj, tmp_path):
+    copy = tmp_path / "copy" / "scripts"
+    copy.mkdir(parents=True)
+    (copy / "accept-wire").write_text(WIRE.read_text())
+    p = subprocess.run([sys.executable, str(copy / "accept-wire"), "--json"], cwd=proj.path, env=proj.env,
+                       capture_output=True, text=True, timeout=60)
+    r = json.loads(p.stdout)
+    assert any("no templates next to this accept-wire" in n for n in r["notes"])
+    assert not {".git/hooks/pre-push", ".github/workflows/accept.yml"} & {i["file"] for i in r["install"]}

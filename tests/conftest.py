@@ -78,3 +78,21 @@ def repo(tmp_path):
 @pytest.fixture(scope="session")
 def mod():
     return load_accept()
+
+
+PLUGIN = Path(__file__).resolve().parent.parent
+SHIPPED_CODE_DIRS = ("bin", "hooks", "scripts")
+
+
+def pytest_sessionstart(session):
+    for d in SHIPPED_CODE_DIRS:  # a stale cache from an earlier tool must not fail this run
+        import shutil
+        shutil.rmtree(PLUGIN / d / "__pycache__", ignore_errors=True)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Nothing the tests run (the CLI, the hooks, the site build) may leave bytecode in the plugin's code dirs."""
+    left = [f"{d}/__pycache__" for d in SHIPPED_CODE_DIRS if (PLUGIN / d / "__pycache__").exists()]
+    if left:
+        print(f"\nFAIL: bytecode left in the plugin: {', '.join(left)}")
+        session.exitstatus = 1

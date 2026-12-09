@@ -153,6 +153,10 @@ def test_install_copies_cli_and_is_idempotent(target):
         p = subprocess.run([sys.executable, str(accept), "eval", "--json"], cwd=target, capture_output=True, text=True)
         assert p.returncode == 0 and "score" in json.loads(p.stdout), p.stderr
         assert not (target / "scripts" / "__pycache__").exists()   # nothing written next to the CLI
+    assert (target / "scripts" / "accept-wire").read_bytes() == (ROOT / "bin" / "accept-wire").read_bytes()
+    # `accept wire` finds accept-wire beside the copied accept (no templates there: it says so)
+    p = subprocess.run([sys.executable, str(accept), "wire", "--json"], cwd=target, capture_output=True, text=True)
+    assert p.returncode == 2 and "no accept.json" in p.stderr, p.stderr
     # The copied CLI runs in the target target.
     p = subprocess.run([sys.executable, str(accept), "scan"], cwd=target, capture_output=True, text=True)
     assert p.returncode == 0, p.stderr
@@ -165,8 +169,8 @@ def test_install_all_options(target):
     assert code == 0, out
     assert (target / ".github" / "workflows" / "accept.yml").is_file()
     assert (target / ".git" / "hooks" / "pre-push").is_file()
-    assert (target / ".agents" / "skills" / "acceptance" / "SKILL.md").read_text() == \
-        (ROOT / "skills" / "acceptance" / "SKILL.md").read_text()
+    for sk in ("acceptance", "accept-setup"):
+        assert (target / ".agents" / "skills" / sk / "SKILL.md").read_text() == (ROOT / "skills" / sk / "SKILL.md").read_text()
     agents = (target / "AGENTS.md").read_text()
     assert agents.count("## Acceptance testing") == 1
     snapshot = {p: p.read_bytes() for p in target.rglob("*") if p.is_file() and ".git/objects" not in str(p)}
@@ -211,7 +215,9 @@ def test_install_rejects_unknown_option(target):
 
 def test_readme_documents_every_cli_option():
     readme = (ROOT / "README.md").read_text()
-    for cmd in (["bin/accept", "run"], ["bin/accept", "select"], ["bin/accept", "plan"], ["bin/accept-eval"]):
+    for cmd in (["bin/accept", "run"], ["bin/accept", "select"], ["bin/accept", "plan"], ["bin/accept-eval"],
+                ["bin/accept", "status"], ["bin/accept", "register"], ["bin/accept", "learn"], ["bin/accept", "tune"],
+                ["bin/accept", "gate"], ["bin/accept-wire"]):
         p = subprocess.run([sys.executable, str(ROOT / cmd[0]), *cmd[1:], "--help"], capture_output=True, text=True)
         opts = set(re.findall(r"(--[a-z][a-z-]+)", p.stdout)) - {"--help"}
         assert opts, p.stderr
@@ -265,8 +271,11 @@ def test_build_site_produces_every_file(site):
 def test_tgz_has_one_top_dir_and_the_plugin(site):
     names = tgz_names(site / "acceptance-optimizer.tgz")
     assert {n.split("/")[0] for n in names} == {"acceptance-optimizer"}
-    for required in ("bin/accept", "bin/accept-eval", ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json",
-                     "hooks/hooks.json", "skills/acceptance/SKILL.md", "install.sh", "LICENSE"):
+    for required in ("bin/accept", "bin/accept-eval", "bin/accept-wire", ".claude-plugin/plugin.json",
+                     ".claude-plugin/marketplace.json", "hooks/hooks.json", "hooks/_hooklib.py", "hooks/session_start.py",
+                     "hooks/new_acceptance_test.py", "hooks/broad_run_reminder.py", "skills/acceptance/SKILL.md",
+                     "skills/accept-setup/SKILL.md", "agents/acceptance-evaluator.md", "templates/pre-push",
+                     "templates/github/accept.yml", "install.sh", "README.md", "LICENSE"):
         assert f"acceptance-optimizer/{required}" in names, required
     for n in names:
         parts = n.split("/")

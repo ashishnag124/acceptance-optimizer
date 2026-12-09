@@ -177,7 +177,73 @@ def is_test(path):
 
 
 def is_acceptance(path, body):
-    return is_test(path) and bool(is_script(path) or E2E_PATH_RE.search(path) or E2E_BODY_RE.search(body))
+    return is_test(path) and bool(is_script(path) or E2E_PATH_RE.search(path) or body_says_e2e(path, body))
+
+
+def _string_spans(text, py):
+    """[(start, content_start, end)] of string literals and comments in Python or JS/TS source; a comment's
+    content_start is -1. A small scanner, not a parser: good enough to tell code from text a test writes into
+    fixtures."""
+    spans, i, n = [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "#" and py or text.startswith("//", i) and not py:
+            j = text.find("\n", i)
+            spans.append((i, -1, n if j < 0 else j))
+            i = n if j < 0 else j
+            continue
+        if text.startswith("/*", i) and not py:
+            j = text.find("*/", i + 2)
+            spans.append((i, -1, n if j < 0 else j + 2))
+            i = n if j < 0 else j + 2
+            continue
+        if c in "'\"" or c == "`" and not py:
+            start = i
+            while start > 0 and py and text[start - 1] in "rRbBfFuU" and i - start < 2:
+                start -= 1
+            q = text[i:i + 3] if py and text[i:i + 3] in ("'''", '"""') else c
+            j = i + len(q)
+            while j < n and not text.startswith(q, j):
+                if text[j] == "\\":
+                    j += 1
+                elif text[j] == "\n" and len(q) == 1 and c != "`":
+                    break  # unterminated single-line string: stop at the line end
+                j += 1
+            spans.append((start, i + len(q), min(n, j)))
+            i = j + len(q)
+            continue
+        i += 1
+    return spans
+
+
+EXEC_CALL_RE = re.compile(r"(?:\b(?:run|call|check_call|check_output|Popen|system|popen|getoutput|getstatusoutput|"
+                          r"execSync|exec|execFileSync|spawnSync|spawn|execa)\(\s*\[?|\$)$")
+
+
+def body_says_e2e(path, body):
+    """Does the body show a test aimed at a browser or a deployment? In Python and JS/TS only matches in code
+    count, so a unit test of a CLI that writes `page.goto(...)` or `curl ...` into fixture strings is not an
+    acceptance test. Two markers may sit in a string: a `@playwright/test` import specifier, and a command
+    string that starts with `curl ` and is handed straight to a process call (`subprocess.run("curl ...")`,
+    `execSync(`curl ...`)`, zx's $`curl ...`)."""
+    py = path.endswith(".py")
+    if not (py or re.search(r"\.[cm]?[jt]sx?$", path)):
+        return bool(E2E_BODY_RE.search(body))
+    spans = None
+    for m in E2E_BODY_RE.finditer(body):
+        if spans is None:
+            spans = _string_spans(body, py)
+        s = next((sp for sp in spans if sp[0] <= m.start() < sp[2]), None)
+        if s is None:
+            return True
+        if s[1] < 0:
+            continue  # in a comment
+        before = body[:s[0]].rstrip()
+        if m.start() == s[1] and m.group(0) == "@playwright/test" and re.search(r"(\bfrom|\brequire\(|\bimport\(?)$", before):
+            return True
+        if m.start() == s[1] and m.group(0).startswith("curl") and EXEC_CALL_RE.search(before):
+            return True
+    return False
 
 
 def code_only(text):
@@ -1444,26 +1510,30 @@ def cmd_learn(args):
         print("accept learn: nothing to learn")
         return
     for r in rules:
-        print(("would " if args.dry_run else "") + learned_line(r))
+        line = learned_line(r)
+        print(line.replace("learned: ", "would learn: ", 1) if args.dry_run else line)
     if not args.dry_run:
         apply_learned(rules)
 
 
 # ---------------------------------------------------------------- status
 
-def acceptance_files(walk_cap=20000):
-    """Acceptance test files, cheaply: one capped git call, file bodies read only when the path alone
-    cannot decide."""
+def _repo_files(walk_cap=20000):
+    """Files of the project, cheaply: one capped git call, else a capped walk."""
     out = git_ok("ls-files", "-z", "-co", "--exclude-standard", timeout=3)
     if out is not None:
-        files = [f for f in _z(out) if not skipped(f)]
-    else:
-        files = []
-        for d, dirs, names in os.walk(ROOT):
-            dirs[:] = [x for x in dirs if x not in SKIP_DIRS and not (Path(d) == ROOT and x in ROOT_SKIP_DIRS)]
-            files += [(Path(d) / n).relative_to(ROOT).as_posix() for n in names]
-            if len(files) > walk_cap:
-                break
+        return [f for f in _z(out) if not skipped(f)]
+    files = []
+    for d, dirs, names in os.walk(ROOT):
+        dirs[:] = [x for x in dirs if x not in SKIP_DIRS and not (Path(d) == ROOT and x in ROOT_SKIP_DIRS)]
+        files += [(Path(d) / n).relative_to(ROOT).as_posix() for n in names]
+        if len(files) > walk_cap:
+            break
+    return files
+
+
+def acceptance_files(files):
+    """Acceptance test files among files; bodies are read only when the path alone cannot decide."""
     found = []
     for f in files:
         if not is_test(f):
@@ -1471,30 +1541,53 @@ def acceptance_files(walk_cap=20000):
         if is_script(f) or E2E_PATH_RE.search(f):
             if (ROOT / f).is_file():
                 found.append(f)
-        elif E2E_BODY_RE.search(read(f, 64_000)):
+        elif body_says_e2e(f, read(f, 64_000)):
             found.append(f)
     return sorted(set(found))
 
 
+CI_PATHS_RE = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$|^(\.gitlab-ci\.yml|\.circleci/config\.yml|bitbucket-pipelines\.yml|"
+                         r"azure-pipelines\.yml|Jenkinsfile|\.travis\.yml|\.buildkite/pipeline\.yml|package\.json|Makefile)$")
+ACCEPT_RUN_RE = re.compile(r"\baccept(?:\\?[\"'])?\s+(?:run|gate)\b")
+
+
+def wired_in_repo(files):
+    """Does a deploy script, CI file, package.json or Makefile call `accept run` or `accept gate`? This is what
+    `accept wire --apply` leaves behind, and unlike .accept/wire.json it is committed, so a fresh clone or a
+    CI checkout sees it too."""
+    for f in files:
+        if (CI_PATHS_RE.search(f) or DEPLOY_RE.search(f)) and ACCEPT_RUN_RE.search(read(f, 200_000)):
+            return True
+    return False
+
+
+SETUP_FIX = "/acceptance-optimizer:accept-setup in Claude Code, or: accept scan && accept plan"
+
+
 def status():
+    """state, counts and two strings: `summary` (what is wrong) and `fix` (the command that fixes it).
+    `message` is the two joined, as `accept status` prints it; empty when there is nothing to say."""
     res = {"state": "none", "acceptance_files": 0, "untracked": [], "runs_since_full": None,
-           "days_since_full": None, "open_escapes": [], "wired": None, "message": ""}
-    acc = acceptance_files()
+           "days_since_full": None, "open_escapes": [], "wired": None, "summary": "", "fix": "", "message": ""}
+    files = _repo_files()
+    acc = acceptance_files(files)
     res["acceptance_files"] = len(acc)
+
+    def say(state, summary, fix):
+        res.update(state=state, summary=summary, fix=fix, message=f"{summary} Run: {fix}" if fix else summary)
+        return res
     if not MANIFEST.exists():
         if acc:
-            res["state"] = "unplanned"
             res["untracked"] = acc
-            res["message"] = (f"{len(acc)} acceptance test{'s' if len(acc) != 1 else ''}, no plan. "
-                              "Run /acceptance-optimizer:accept-setup to optimise them.")
+            return say("unplanned", f"{len(acc)} acceptance test{'s' if len(acc) != 1 else ''}, no plan (accept.json).",
+                       SETUP_FIX)
         return res
-    res["wired"] = (STATE / "wire.json").exists()
+    res["wired"] = (STATE / "wire.json").exists() or wired_in_repo(files)
     try:
         m = json.loads(MANIFEST.read_text())
         items = [i for i in m.get("items", []) if isinstance(i, dict) and isinstance(i.get("cmd"), str)]
     except (ValueError, OSError, AttributeError):
-        res["state"], res["message"] = "stale", "accept.json is not valid JSON. Fix it, then run: accept check"
-        return res
+        return say("stale", "accept.json is not valid JSON.", "accept check (after fixing it)")
     res["untracked"] = [f for f in acc if not any(cmd_covers(i["cmd"], f) for i in items)]
     rows = history_tail()
     fulls = [k for k, r in enumerate(rows) if r.get("tier") == "full"]
@@ -1507,25 +1600,23 @@ def status():
     except Exception:
         res["open_escapes"] = []
     if m.get("draft"):
-        res["state"] = "draft"
-        res["message"] = "accept.json is still a draft. Run /acceptance-optimizer:accept-setup to finish it."
-        return res
-    msg = ""
+        return say("draft", "accept.json is still a draft.", SETUP_FIX.replace("accept scan && accept plan", "accept tune --apply"))
     un = res["untracked"]
     if un:
-        head = f"{len(un)} acceptance test{'s are' if len(un) != 1 else ' is'} not in accept.json. Run: accept register "
-        cmd = " ".join(shlex.quote(f) for f in un)
-        msg = head + cmd if len(head + cmd) <= 160 else head + "<paths from accept status --json>"
-    elif res["open_escapes"]:
+        head = f"{len(un)} acceptance test{'s are' if len(un) != 1 else ' is'} not in accept.json."
+        cmd = "accept register " + " ".join(shlex.quote(f) for f in un)
+        return say("stale", head, cmd if len(head + cmd) <= 150 else "accept register <paths from accept status --json>")
+    if res["open_escapes"]:
         x = res["open_escapes"]
-        msg = f"{', '.join(x[:3])} failed in a full run after selection skipped {'it' if len(x) == 1 else 'them'}. Run: accept learn"
-    elif not fulls:
-        msg = "No full run recorded yet. Run: accept run --tier full"
-    elif res["runs_since_full"] > FULL_EVERY:
-        msg = f"{res['runs_since_full']} routine runs since the last full run. Run: accept run --tier full"
-    elif res["runs_since_full"] and (res["days_since_full"] or 0) > FULL_MAX_DAYS:
-        msg = f"{res['days_since_full']:.0f} days since the last full run. Run: accept run --tier full"
-    res["state"], res["message"] = ("stale", msg) if msg else ("ok", "")
+        return say("stale", f"{', '.join(x[:3])} failed in a full run after selection skipped "
+                            f"{'it' if len(x) == 1 else 'them'}.", "accept learn")
+    if not fulls:
+        return say("stale", "No full run recorded yet.", "accept run --tier full")
+    if res["runs_since_full"] > FULL_EVERY:
+        return say("stale", f"{res['runs_since_full']} routine runs since the last full run.", "accept run --tier full")
+    if res["runs_since_full"] and (res["days_since_full"] or 0) > FULL_MAX_DAYS:
+        return say("stale", f"{res['days_since_full']:.0f} days since the last full run.", "accept run --tier full")
+    res["state"] = "ok"
     return res
 
 
@@ -1535,7 +1626,7 @@ def cmd_status(args):
         res = status()
     except Exception:
         res = {"state": "none", "acceptance_files": 0, "untracked": [], "runs_since_full": None,
-               "days_since_full": None, "open_escapes": [], "wired": None, "message": ""}
+               "days_since_full": None, "open_escapes": [], "wired": None, "summary": "", "fix": "", "message": ""}
     if args.json:
         print(json.dumps(res))
     elif res["message"]:
@@ -1832,7 +1923,8 @@ def run_sibling(name, argv):
     """Hand over to bin/<name> next to this script (symlinks resolved), with argv."""
     exe = Path(os.path.realpath(__file__)).parent / name
     if not exe.is_file():
-        die(f"accept {name.split('-', 1)[1]}: {exe} not found (it ships next to bin/accept)")
+        die(f"accept {name.split('-', 1)[1]}: {exe} not found. It ships next to bin/accept; copy it there "
+            "(install.sh does) or use the plugin's or ~/.acceptance-optimizer/current/bin/accept")
     sys.stdout.flush()
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"  # never leave a __pycache__ in the plugin's bin/
     if os.access(exe, os.X_OK):

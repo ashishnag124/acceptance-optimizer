@@ -190,6 +190,49 @@ def test_escape_is_detected_and_caps_score(tmp_path):
     assert any("api" in a["action"] for a in res["actions"])
 
 
+ESCAPE_ROWS = [full_run("20261201T100000"), full_run("20261201T120000"), C1,
+               C2 | {"changed_paths": ["src/vendor/limits.py", "docs/x.md"]}]
+
+
+def test_learned_escape_keeps_cap_until_a_full_run_passes(tmp_path):
+    # the full run that caught it learned the rule, but no later full run has passed api yet: still capped
+    rows = ESCAPE_ROWS + [full_run("20261203T200000", api="fail", learned=[{"id": "api", "paths": ["src/vendor/**"]}]),
+                          C4, C1 | {"ts": "20261206T100000"}]
+    res = ev.evaluate(make(tmp_path, rows))
+    [e] = res["quality"]["escapes"]
+    assert e["learned"] and e["learned_from"] == "run record" and not e["resolved"] and e["verified_in"] is None
+    assert res["score"]["binding_cap"]["cap"] == 4.0
+    assert any("api" in a["action"] and "accept run --tier full" in a["action"] for a in res["actions"])
+    assert "rule learned, not yet passed" in ev.report(res)
+
+
+def test_learned_and_verified_escape_lifts_the_cap(tmp_path):
+    rows = ESCAPE_ROWS + [full_run("20261203T200000", api="fail", learned=[{"id": "api", "paths": ["src/vendor/**"]}]),
+                          C4, C1 | {"ts": "20261206T100000"}, full_run("20261207T100000")]
+    res = ev.evaluate(make(tmp_path, rows))
+    [e] = res["quality"]["escapes"]
+    assert e["resolved"] and e["verified_in"] == "20261207T100000"
+    s = res["score"]
+    assert s["subs"]["quality"]["score"] == 6.0  # the escape still counts against quality
+    assert all(c["cap"] != 4.0 for c in s["caps"]) and s["total"] > 4.0
+    assert s["total"] <= 9.0  # quality + 3
+    assert "resolved, rule learned, passed in full 20261207T100000" in ev.report(res)
+    assert not [a for a in res["anomalies"] if a["kind"] == "escape"]
+
+
+def test_escape_rule_found_in_manifest_counts_as_learned(tmp_path):
+    # `accept learn` by hand (no `learned` in any run record): the item's paths now cover what the skipping run changed
+    m = json.loads(json.dumps(MANIFEST))
+    m["items"][2]["paths"] = ["src/api/**", "src/vendor/**"]
+    rows = ESCAPE_ROWS + [full_run("20261203T200000", api="fail"), C4, full_run("20261207T100000")]
+    [e] = ev.evaluate(make(tmp_path, rows, manifest=m))["quality"]["escapes"]
+    assert e["learned"] and e["learned_from"] == "accept.json" and e["resolved"]
+    # without the rule, a later passing full run alone does not resolve it
+    [e] = ev.evaluate(make(tmp_path, rows))["quality"]["escapes"]
+    assert not e["learned"] and not e["resolved"]
+    assert ev.evaluate(make(tmp_path, rows))["score"]["binding_cap"]["cap"] == 4.0
+
+
 def test_no_escape_when_routine_run_ran_the_item(tmp_path):
     # api executed (and passed) in C1 right before the failing full run: nothing skipped it since -> not an escape.
     rows = [full_run("20261201T100000"), C1, full_run("20261202T200000", api="fail"), C2, C4]

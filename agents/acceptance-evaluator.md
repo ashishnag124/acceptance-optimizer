@@ -13,7 +13,7 @@ You evaluate this project's acceptance testing. The script does the arithmetic; 
 1. Run `accept eval --json` as a command on its own (no `||`, `;` or `&&`: compound commands need approval). Only if it fails with "command not found", run `"${CLAUDE_PLUGIN_ROOT}/bin/accept-eval" --json`. Do not run `accept run`, `accept scan` or any test: evaluation must not start tests or models.
 2. Spot-check, do not re-derive. One command: `grep -o '"tier": "changed", "wall_s": [0-9.]*, "usd": [0-9.]*' .accept/history.jsonl` prints one line per routine run (the window is all runs unless `--since` was given). Check against it: `time.routine_runs` (the line count), `time.actual_median_s` (median of `wall_s`) and `test_run_spend.actual_usd_total` (sum of `usd`). If a number disagrees with the records, say which, and treat the related sub-score as unverified.
 3. Investigate only what the result lists under `anomalies`, at most three, and only the file each one names:
-   - `no_verdict` or `escape`: read the last 40 lines of the named log (`tail -n 40`), and say in one line why it gave no verdict or failed.
+   - `no_verdict` or `escape` (only unresolved escapes are listed): read the last 40 lines of the named log (`tail -n 40`), and say in one line why it gave no verdict or failed.
    - `eval_zero_usd`: grep the item's last log for `total_cost_usd`; if absent, cost is not being captured.
    - `negative_parallelism`, `no_full_run`: no file to read; report it.
 4. Write the report.
@@ -37,7 +37,7 @@ Score: X/10 [provisional: ...] [lowered from Y: reason]
 Time: <median saved per run> per routine run, <total> over <n> runs (<pct>) vs <estimated|measured> baseline; main source <selection|parallelism|fail-fast>
 Test-run spend: <$ saved, pct, measured> ; tokens <measured | not recorded>
 Agent context: ~<saved_tokens_vs_run_logs_est> saved in total over <runs_with_data> runs (estimate, bytes/4) | not recorded
-Quality: escapes <n>, inconclusive <pct>, full run <when>, <one line on anything that capped the score>
+Quality: escapes <n> (<k> resolved: rule learned and a later full run passed), inconclusive <pct>, full run <when>, <one line on anything that capped the score>
 Checked: <what you spot-checked and whether it matched>
 Anomalies: <one line each>
 Actions:

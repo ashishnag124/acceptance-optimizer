@@ -11,7 +11,7 @@ method and the scoring rubric are in docs/evaluation.md.
   accept eval --md report.md      also write a markdown report
   accept eval --min-score 6       exit 1 if a final score is below 6 (for CI; --strict: provisional too)
 """
-import argparse, copy, datetime, json, statistics, subprocess, sys
+import argparse, copy, datetime, json, re, statistics, subprocess, sys
 from pathlib import Path
 
 VERSION = 1
@@ -100,6 +100,8 @@ def norm_row(raw, idx, root):
             "wall_s": num(raw.get("wall_s")), "usd": usd, "tokens": tokens_of(raw), "summary_bytes": sb,
             "skipped_by_selection": [str(x) for x in sbs] if isinstance(sbs, list) else None,
             "changed_files": num(raw.get("changed_files")), "git_head": raw.get("git_head") or None,
+            "learned": sorted({str(x.get("id")) for x in raw.get("learned") or [] if isinstance(x, dict) and x.get("id")}),
+            "changed_paths": [str(x) for x in raw.get("changed_paths") or [] if isinstance(x, str)],
             "has_token_fields": "tokens_in" in raw or any(isinstance(r, dict) and "tokens_in" in r for r in raw.get("items") or []),
             "items": items}
 
@@ -173,11 +175,13 @@ def item_catalog(manifest, rows):
             if isinstance(it, dict) and it.get("id"):
                 cat[str(it["id"])] = {"tier": it.get("tier", "change"), "kind": it.get("kind", "scripted"),
                                       "budget_s": num(it.get("budget_s")), "max_usd": num(it.get("max_usd")),
-                                      "cmd": str(it.get("cmd") or "")}
+                                      "cmd": str(it.get("cmd") or ""),
+                                      "paths": [str(p) for p in it.get("paths") or [] if isinstance(p, str)]}
         return cat, True
     for r in rows:
         for i in r["items"]:
-            c = cat.setdefault(i["id"], {"tier": None, "kind": "scripted", "budget_s": None, "max_usd": None, "cmd": ""})
+            c = cat.setdefault(i["id"], {"tier": None, "kind": "scripted", "budget_s": None, "max_usd": None, "cmd": "",
+                                         "paths": []})
             if i["tier"]:
                 c["tier"] = i["tier"]
             if i["kind"]:
@@ -378,9 +382,47 @@ def find_escapes(rows, cat):
                 if left_out:
                     skippers.append(r["ts"])
             if skippers:
-                esc.append({"item": x, "failed_in": F["ts"], "tier": F["tier"], "last_pass": L["ts"],
-                            "skipped_in": skippers})
+                e = {"item": x, "failed_in": F["ts"], "tier": F["tier"], "last_pass": L["ts"], "skipped_in": skippers}
+                e.update(resolution(rows, F, x, cat, [r for r in rows if r["ts"] in skippers]))
+                esc.append(e)
     return esc
+
+
+def glob_match(path, pat):
+    """bin/accept's glob rule: ** any depth, * within a segment, a trailing / means the directory's contents."""
+    pat = pat[2:] if pat.startswith("./") else pat
+    if pat.endswith("/"):
+        pat += "**"
+    rx, i = "", 0
+    while i < len(pat):
+        if pat.startswith("**/", i):
+            rx, i = rx + "(?:.*/)?", i + 3
+        elif pat.startswith("**", i):
+            rx, i = rx + ".*", i + 2
+        elif pat[i] == "*":
+            rx, i = rx + "[^/]*", i + 1
+        elif pat[i] == "?":
+            rx, i = rx + "[^/]", i + 1
+        else:
+            rx, i = rx + re.escape(pat[i]), i + 1
+    return re.fullmatch(rx, path) is not None
+
+
+def resolution(rows, F, x, cat, skippers):
+    """Has escape (X failed in F) been dealt with? `learned`: a path rule for it exists, either recorded by
+    `accept run` (the run record's `learned`, from F on) or found in accept.json now (X's paths match a file
+    one of the skipping routine runs changed; this covers `accept learn` run by hand and a rule written by
+    hand). `resolved`: learned, and a later full run passed X (the rule is in place and the item is green)."""
+    learned_at = next((r["idx"] for r in rows[F["idx"]:] if x in r["learned"]), None)
+    paths = cat.get(x, {}).get("paths") or []
+    changed = {p for r in skippers for p in r["changed_paths"] if not p.startswith(".accept/")}
+    in_manifest = any(glob_match(p, g) for p in changed for g in paths)
+    learned = learned_at is not None or in_manifest
+    after = learned_at if learned_at is not None else F["idx"]
+    passed = next((r["ts"] for r in rows[after + 1:] if r["tier"] == "full"
+                   and any(i["id"] == x and i["outcome"] == "pass" for i in r["items"])), None)
+    return {"learned": learned, "learned_from": "run record" if learned_at is not None else "accept.json" if learned else None,
+            "verified_in": passed if learned else None, "resolved": bool(learned and passed)}
 
 
 def flaky_items(rows):
@@ -494,7 +536,8 @@ def build_facts(t, c, q, rows, win, cat):
         f["cost"] = {"status": "ok", "pct": min(cp)}
     f["quality"] = {"status": "ok" if len(rows) >= MIN_RUNS_QUALITY else "insufficient",
                     "why": f"{len(rows)} runs (< {MIN_RUNS_QUALITY})",
-                    "escapes": len(q["escapes"]), "has_full": q["full_runs_total"] > 0,
+                    "escapes": len(q["escapes"]), "open_escapes": sum(1 for e in q["escapes"] if not e["resolved"]),
+                    "has_full": q["full_runs_total"] > 0,
                     "since_full": q["routine_runs_since_full"], "days": q["days_since_full"],
                     "tracked": q["tracked_share"]}
     f["reliability"] = {"status": "ok" if q["executions"] >= MIN_EXEC_RELIABILITY else "insufficient",
@@ -560,8 +603,8 @@ def score(f):
     wsum = sum(WEIGHTS[k] for k in subs)
     raw = sum(WEIGHTS[k] * v for k, (v, _) in subs.items()) / wsum
     if q["status"] == "ok":
-        if q["escapes"]:
-            caps.append((4.0, f"{q['escapes']} escape(s) in window"))
+        if q.get("open_escapes", q["escapes"]):
+            caps.append((4.0, f"{q.get('open_escapes', q['escapes'])} unresolved escape(s) in window"))
         if not q["has_full"]:
             caps.append((5.0, "no full run in history"))
         elif q["since_full"] > 2 * FULL_EVERY:
@@ -588,10 +631,14 @@ def actions(f, q, c, routine, cat):
         t = score(g)["total"]
         return None if (t is None or base is None) else round(t - base, 1)
 
-    for e in q["escapes"][:3]:
-        out.append((gain(lambda g: g["quality"].update(escapes=g["quality"]["escapes"] - 1)),
-                    f"{e['item']}: escaped (failed in {e['tier']} {e['failed_in']}, skipped in {len(e['skipped_in'])} routine run(s)). "
-                    "Add a path rule for the files those runs changed. Gain applies once that run is outside the --since window."))
+    for e in [e for e in q["escapes"] if not e["resolved"]][:3]:
+        if e["learned"]:
+            what = "its path rule is learned; run `accept run --tier full` to confirm it passes (lifts the cap of 4)"
+        else:
+            what = "run `accept learn` to add the path rule, then `accept run --tier full` (lifts the cap of 4)"
+        out.append((gain(lambda g: g["quality"].update(open_escapes=g["quality"]["open_escapes"] - 1)),
+                    f"{e['item']}: escaped (failed in {e['tier']} {e['failed_in']}, skipped in {len(e['skipped_in'])} "
+                    f"routine run(s)); {what}"))
     if not q["full_runs_total"] or q["routine_runs_since_full"] > FULL_EVERY or (
             q["days_since_full"] or 0) > FULL_MAX_DAYS and q["routine_runs_since_full"]:
         out.append((gain(lambda g: g["quality"].update(has_full=True, since_full=0, days=0)),
@@ -618,7 +665,7 @@ def actions(f, q, c, routine, cat):
                     f"{fpath}: acceptance file not in accept.json. Add it with a tier and paths."))
     if q["items_without_budget"]:
         out.append((gain(lambda g: g["hygiene"].update(no_budget_share=0.0)),
-                    f"set budget_s on {len(q['items_without_budget'])} item(s) (`accept audit` suggests values): "
+                    f"set budget_s on {len(q['items_without_budget'])} item(s) (`accept tune --apply` sets them from run history): "
                     + ", ".join(q["items_without_budget"][:3])))
     if q["draft"]:
         out.append((gain(lambda g: g["hygiene"].update(draft=False)), "review accept.json and remove \"draft\": true"))
@@ -683,7 +730,7 @@ def evaluate(root, since=None):
     for iid in q["no_verdict"]:
         last = ex_all[iid][-1][0]
         anomalies.append({"kind": "no_verdict", "items": [iid], "check": f".accept/runs/{last['ts']}/{iid}.log"})
-    for e in q["escapes"]:
+    for e in [e for e in q["escapes"] if not e["resolved"]]:
         anomalies.append({"kind": "escape", "items": [e["item"]], "check": f".accept/runs/{e['failed_in']}/{e['item']}.log"})
     if t.get("estimated") and t["estimated"]["sources_s"]["parallelism"] < -max(5.0, 0.05 * (t["actual_total_s"] or 0)):
         anomalies.append({"kind": "negative_parallelism", "items": [],
@@ -802,7 +849,11 @@ def report(res):
     q = res["quality"]
     fl = q["flaky"] if isinstance(q["flaky"], list) else None
     L.append("QUALITY")
-    L.append(f"  escapes {len(q['escapes'])}" + (f" ({', '.join(e['item'] for e in q['escapes'])})" if q["escapes"] else "")
+    L.append(f"  escapes {len(q['escapes'])}" + (" (" + ", ".join(e["item"] + (": resolved, rule learned, passed in full "
+                                                                          + e["verified_in"] if e["resolved"] else
+                                                                          ": rule learned, not yet passed in a full run"
+                                                                          if e["learned"] else ": open")
+                                                               for e in q["escapes"]) + ")" if q["escapes"] else "")
              + f" | inconclusive {fp(q['inconclusive_rate'])} of {q['executions']} | no verdict: {', '.join(q['no_verdict']) or 'none'}"
              + f" | flaky: {(', '.join(fl) or 'none') if fl is not None else NR + ' (no git_head)'}")
     full = (f"last full {q['last_full']}, {q['routine_runs_since_full']} routine runs since"
@@ -833,7 +884,10 @@ def markdown(res):
     out += ["", "## Score caps", ""] + [f"- {c['cap']}: {c['why']}" for c in res["score"]["caps"]]
     if res["quality"]["escapes"]:
         out += ["", "## Escapes", ""] + [f"- {e['item']}: failed in {e['tier']} run {e['failed_in']}; last pass {e['last_pass']};"
-                                          f" left out by selection in {', '.join(e['skipped_in'])}" for e in res["quality"]["escapes"]]
+                                          f" left out by selection in {', '.join(e['skipped_in'])};"
+                                          + (f" resolved (rule learned, passed in full run {e['verified_in']})" if e["resolved"]
+                                             else " rule learned, not yet passed in a full run" if e["learned"] else " open")
+                                          for e in res["quality"]["escapes"]]
     if res["other_runs"]:
         out += ["", "## Runs outside the routine comparison", "", "| tier | runs | wall | usd |", "|---|---|---|---|"]
         out += [f"| {k} | {v['runs']} | {fs(v['wall_s'])} | {fu(v['usd'])} |" for k, v in sorted(res["other_runs"].items())]

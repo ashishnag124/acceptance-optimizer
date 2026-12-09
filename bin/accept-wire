@@ -600,12 +600,15 @@ def installs(pr):
     root, out, notes = pr.root, [], []
     render = lambda t: t.replace("scripts/accept", f"{pr.bin_dir}/accept")
     if pr.install_cli and not pr.acc_override:
-        for name in ("accept", "accept-eval"):
+        for name in ("accept", "accept-eval", "accept-wire"):
             src, rel = HERE / name, f"{pr.bin_dir}/{name}"
             if (root / rel).exists():
                 notes.append(f"{rel} exists and is not acceptance-optimizer's CLI; pass --accept CMD")
             elif src.is_file():
                 out.append((rel, src.read_bytes(), 0o755, "the accept CLI, so deploy scripts and CI can call it"))
+    if not (HERE.parent / "templates").is_dir():
+        notes.append(f"no templates next to this accept-wire (an in-repo copy in {HERE.name}/), so the pre-push hook and CI workflow are "
+                     "not offered; run `accept wire` from the plugin or ~/.acceptance-optimizer/current/bin for those")
     hooks = git(root, "rev-parse", "--git-path", "hooks")
     gitdir = git(root, "rev-parse", "--git-common-dir")
     tpl = HERE.parent / "templates" / "pre-push"
@@ -627,6 +630,24 @@ def installs(pr):
             out.append((".github/workflows/accept.yml", render(wf.read_text()).encode(), 0o644,
                         "CI: accept check and the gate tier on every pull request (add toolchain setup to its gate job)"))
     return out, notes
+
+
+def gitignore_change(root):
+    """(plan entry or None, install tuple or None) adding `.accept/` to the root .gitignore when git does not
+    ignore it yet: run logs, history and wire's own backups are local state, not part of the commit."""
+    if git(root, "rev-parse", "--git-dir") is None or git(root, "check-ignore", "-q", ".accept/history.jsonl") is not None:
+        return None, None
+    p = root / ".gitignore"
+    line = ".accept/\n"
+    if not p.exists():
+        return None, (".gitignore", line.encode(), 0o644, "ignore .accept/ (run logs and history stay local)")
+    if p.is_symlink() or not inside(root, p):
+        return None, None
+    old = read_text(p)
+    new = old + ("" if not old or old.endswith("\n") else "\n") + line
+    n = len(old.splitlines())
+    return {"file": ".gitignore", "old": old, "new": new,
+            "changes": [{"line": n + 1, "old": "", "why": "ignore .accept/ (run logs and history stay local)", "tier": "-"}]}, None
 
 
 def dirty(root, rels):
@@ -658,6 +679,10 @@ def diff_text(plan, inst):
 def do_plan(args, pr, apply):
     plan, reviews, gates = build_plan(pr, args.gate)
     inst, notes = installs(pr)
+    if plan or inst:  # only alongside real wiring; ignoring .accept/ alone is not worth a change
+        gi_edit, gi_inst = gitignore_change(pr.root)
+        plan += [gi_edit] if gi_edit else []
+        inst += [gi_inst] if gi_inst else []
     rec = load_record(pr.root) or {"version": 1, "edits": [], "installed": []}
     ours = {e["file"]: e["after_sha"] for e in rec.get("edits", [])}
     blocked = sorted(f for f in dirty(pr.root, [e["file"] for e in plan])
@@ -718,7 +743,7 @@ def do_plan(args, pr, apply):
     print(f"accept wire: {len(res['edits'])} edit(s) in {len(plan)} file(s), {len(inst)} install(s), "
           f"{len(reviews)} to review by hand. CLI: {res['accept']}")
     for e in res["edits"]:
-        print(f"  edit    {e['file']}:{e['line']}  [{e['tier']}] {e['why']}")
+        print(f"  edit    {e['file']}:{e['line']}  " + (f"[{e['tier']}] " if e["tier"] != "-" else "") + e["why"])
     for i in res["install"]:
         print(f"  install {i['file']}  {i['what']}")
     for r in reviews:
