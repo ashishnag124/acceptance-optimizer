@@ -1,5 +1,11 @@
 # acceptance-optimizer workflow template. Copy to .github/workflows/accept.yml.
 # Assumes bin/accept and bin/accept-eval were copied to scripts/ (install.sh does this).
+# Not copied? Add this step after each checkout and call `accept` instead of
+# `python3 scripts/accept`. It downloads the release and checks its SHA-256:
+#   - run: |
+#       curl -fsSL https://acceptance-optimizer.launchpa.dev/install.sh | bash -s -- --no-claude
+#       echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+# Committing the copy pins the version; the download always takes the latest.
 #
 # No `paths:` filter on purpose. A required check whose workflow is skipped by a
 # path filter never reports and stays "Pending", which blocks the merge. These

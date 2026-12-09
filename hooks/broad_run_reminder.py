@@ -9,34 +9,29 @@ It never blocks. It adds one line of context for the agent when the command:
   - runs the whole Cypress suite (`cypress run` without --spec);
   - matches the regular expression in ACCEPT_OPTIMIZER_REMIND_RE, if set (for a
     project's own raw e2e command, for example `npm run test:e2e`).
+In a repository without accept.json the same broad runs (not `accept run`) get, at most once per
+project per day, one line pointing at /acceptance-optimizer:accept-setup instead.
 Anything else, including any internal error, exits 0 with no output.
 
 Set ACCEPT_OPTIMIZER_HOOKS=0 to turn the acceptance-optimizer hooks off.
 """
-import json
 import os
 import re
 import shlex
 import sys
+
+sys.dont_write_bytecode = True  # never write a __pycache__ into the plugin directory
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    import _hooklib as lib
+except Exception:  # fail open, even with a broken install
+    sys.exit(0)
 
 SEGMENT_RE = re.compile(r"&&|\|\||[;|\n]")
 PW_VALUE_FLAGS = {"--project", "--config", "-c", "--workers", "-j", "--reporter", "--retries", "--shard",
                   "--timeout", "--repeat-each", "--max-failures", "-x", "--output", "--grep-invert", "--trace",
                   "--browser", "--global-timeout"}
 PW_FILTER_FLAGS = {"--grep", "-g", "--last-failed", "--only-changed"}
-
-
-def has_manifest(start):
-    d = os.path.abspath(start)
-    while True:
-        if os.path.isfile(os.path.join(d, "accept.json")):
-            return True
-        if os.path.exists(os.path.join(d, ".git")):
-            return False
-        parent = os.path.dirname(d)
-        if parent == d:
-            return False
-        d = parent
 
 
 def tokens(segment):
@@ -89,14 +84,19 @@ def whole_cypress(toks):
     return rest is not None and not any(t.split("=", 1)[0] in ("--spec", "-s") for t in rest)
 
 
-def decide(data):
-    if data.get("tool_name") not in ("Bash", "PowerShell"):
-        return None
-    cmd = (data.get("tool_input") or {}).get("command")
-    if not isinstance(cmd, str) or not cmd.strip():
-        return None
-    if not has_manifest(data.get("cwd") or os.getcwd()):
-        return None
+FULL = ("acceptance-optimizer: `accept run --tier full` runs every item and is meant for promotion. "
+        "For a change, `accept run` selects by diff and runs only the items the diff needs.")
+SUITE = ("acceptance-optimizer: this runs the whole browser suite outside accept.json. "
+         "`accept run` selects by diff, runs only the items the diff needs and records time and cost.")
+RAW = ("acceptance-optimizer: this looks like the project's raw acceptance command. "
+       "`accept run` selects by diff, runs only the items the diff needs and records time and cost.")
+SETUP = ("acceptance-optimizer: this project has no accept.json, so this runs the whole acceptance suite. "
+         "Mention once that /acceptance-optimizer:accept-setup can set up diff-based selection (`accept run`); "
+         "do not start it unasked.")
+
+
+def classify(cmd):
+    """FULL, SUITE, RAW or None for a shell command."""
     for seg in SEGMENT_RE.split(cmd):
         try:
             toks = tokens(seg)
@@ -105,27 +105,41 @@ def decide(data):
         if not toks:
             continue
         if full_tier(toks):
-            return ("acceptance-optimizer: `accept run --tier full` runs every item and is meant for promotion. "
-                    "For a change, `accept run` runs only what the diff needs.")
+            return FULL
         if whole_playwright(toks) or whole_cypress(toks):
-            return ("acceptance-optimizer: this runs the whole browser suite outside accept.json. "
-                    "`accept run` runs only the items the diff needs and records time and cost.")
+            return SUITE
     pat = os.environ.get("ACCEPT_OPTIMIZER_REMIND_RE")
     if pat and re.search(pat, cmd):
-        return ("acceptance-optimizer: this looks like the project's raw acceptance command. "
-                "`accept run` runs only the items the diff needs and records time and cost.")
+        return RAW
     return None
 
 
+def decide(data):
+    if data.get("tool_name") not in ("Bash", "PowerShell"):
+        return None
+    cmd = (data.get("tool_input") or {}).get("command")
+    if not isinstance(cmd, str) or not cmd.strip():
+        return None
+    note = classify(cmd)
+    if not note:
+        return None
+    manifest, project = lib.find_root(data.get("cwd") or os.getcwd())
+    if manifest:
+        return note
+    if note is FULL or not project:
+        return None  # `accept run` without a plan fails on its own; outside a repository, stay quiet
+    return SETUP if lib.once_today(project, "reminder|setup") else None
+
+
 def main():
-    if os.environ.get("ACCEPT_OPTIMIZER_HOOKS", "1").lower() in ("0", "off", "false", "no"):
+    if lib.disabled():
         return
     try:
-        note = decide(json.loads(sys.stdin.read() or "{}"))
+        note = decide(lib.read_event())
     except Exception:
         return  # fail open
     if note:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": note}}))
+        lib.emit("PreToolUse", note)
 
 
 if __name__ == "__main__":

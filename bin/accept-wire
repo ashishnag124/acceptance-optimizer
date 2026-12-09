@@ -1,0 +1,818 @@
+#!/usr/bin/env python3
+"""accept-wire - make the deploy path call `accept run` instead of the whole acceptance suite.
+
+  accept wire              dry run: the diff of every proposed edit, what would be installed, what to review
+  accept wire --apply      make the edits and installs; originals and a record go to .accept/wire.json
+  accept wire --undo       restore from the record (refuses files changed since), remove what it installed
+
+Options: --json  --root DIR  --force (edit files with uncommitted changes; undo over later changes)
+         --gate (also put `accept gate` before deploy steps that run no acceptance tests)
+         --accept CMD (how scripts call the CLI; default: the copy in the repo, installed to scripts/ if missing)
+Looks at deploy/release/publish/promote shell scripts, package.json scripts and Makefile targets with those
+names, GitHub workflow `run:` steps and other CI files. Only clear matches are edited; the rest is listed
+for review by hand. Spends no model tokens.
+"""
+import argparse, datetime, difflib, hashlib, json, os, re, shlex, shutil, subprocess, sys
+from pathlib import Path
+
+HERE = Path(os.path.realpath(__file__)).parent
+SKIP = {".git", "node_modules", ".venv", "venv", "dist", "build", "__pycache__", ".next", "target", ".accept", "vendor"}
+DEPLOYISH = re.compile(r"deploy|release|publish|promot|ship|rollout|(^|[:_.-])ci($|[:_.-])", re.I)
+PROD = re.compile(r"prod|promot", re.I)
+DEPLOY_CMD = re.compile(r"\b(wrangler\s+(pages\s+)?(deploy|publish)|vercel\b|netlify\s+deploy|fly(ctl)?\s+deploy|"
+                        r"gcloud\b.*\bdeploy|kubectl\s+(apply|rollout)|helm\s+(upgrade|install)|terraform\s+apply|"
+                        r"(serverless|sls|firebase|eb|cdk)\s+deploy|docker\s+push|npm\s+publish|rsync|scp)\b")
+CI_FILES = (".gitlab-ci.yml", ".circleci/config.yml", "bitbucket-pipelines.yml", "azure-pipelines.yml", "Jenkinsfile",
+            ".travis.yml", ".buildkite/pipeline.yml")
+LAUNCH = {"npx", "bunx", "bash", "sh", "zsh", "python", "python3", "node", "exec", "time", "command"}
+HARMLESS = {"cd", "set", "export", "echo", "printf", "source", ".", "trap", "exit", "true", ":", "wait"}
+PW_VALUE = {"--project", "--config", "-c", "--reporter", "--workers", "-j", "--retries", "--output", "--timeout",
+            "--max-failures", "--repeat-each", "--trace", "--global-timeout"}
+PW_FILTER = {"--grep", "-g", "--grep-invert", "--shard", "--last-failed", "--only-changed", "--list"}
+TEST_RUNNERS = {"pytest", "vitest", "jest", "mocha", "playwright", "cypress"}
+WEAK = re.compile(r"(?i)\b(e2e|acceptance|playwright|cypress)\b")
+PREFIX = re.compile(r"""^(?:(?:if|then|do|else|elif|while|until|!|\{|\(|exec|time|command|env)\s+|\w+=(?:'[^']*'|"[^"]*"|\S*)\s+)*""")
+RECORD = Path(".accept") / "wire.json"
+BACKUPS = Path(".accept") / "wire"
+
+
+def die(msg, code=2):
+    print(f"accept wire: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def git(root, *args):
+    try:
+        p = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=root, capture_output=True, text=True)
+    except OSError:
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def inside(root, p):
+    try:
+        Path(os.path.realpath(p)).relative_to(os.path.realpath(root))
+        return True
+    except ValueError:
+        return False
+
+
+def split_cmd(s):
+    """[(start, end, separator_after)] of the simple commands in a shell line, outside quotes; stops at a comment."""
+    out, start, i, q = [], 0, 0, None
+    while i < len(s):
+        c = s[i]
+        if q:
+            if c == "\\" and q == '"':
+                i += 2
+                continue
+            if c == q:
+                q = None
+        elif c in "'\"":
+            q = c
+        elif c == "\\":
+            i += 2
+            continue
+        elif c == "#" and (i == 0 or s[i - 1].isspace()):
+            break
+        elif c in ";|&" and not (c == "&" and (s[i - 1:i] in "<>" and i or s[i + 1:i + 2] == ">")):
+            sep = s[i:i + 2] if s[i:i + 2] in ("&&", "||") else c
+            out.append((start, i, sep))
+            i += len(sep)
+            start = i
+            continue
+        i += 1
+    out.append((start, min(i, len(s)), ""))
+    res = []
+    for a, b, sep in out:
+        t = s[a:b]
+        a2, b2 = a + len(t) - len(t.lstrip()), b - (len(t) - len(t.rstrip()))
+        if a2 < b2:
+            res.append((a2, b2, sep))
+    return res
+
+
+def norm(toks):
+    t = [x[2:] if x.startswith("./") else x for x in toks]
+    while t:
+        if t[0] in LAUNCH:
+            shell = t[0]
+            t = t[1:]
+            while t and t[0].startswith("-") and shell not in ("npx", "bunx"):
+                t = t[1:]
+        elif t[0] in ("pnpm", "yarn", "bun") and len(t) > 1 and t[1] in ("exec", "dlx", "x"):
+            t = t[2:]
+        else:
+            break
+    return [x[2:] if x.startswith("./") else x for x in t]
+
+
+class Project:
+    def __init__(self, root, acc_override=None):
+        self.root = root
+        self.notes, self.files = [], self._files()
+        mf = root / "accept.json"
+        if not mf.exists():
+            die("no accept.json. Run `accept scan` and `accept plan` first.")
+        try:
+            items = json.loads(mf.read_text()).get("items") or []
+        except (ValueError, AttributeError):
+            die("accept.json is not valid JSON")
+        self.items = [i for i in items if isinstance(i, dict) and i.get("tier") != "gate" and isinstance(i.get("cmd"), str)]
+        prof = {}
+        try:
+            prof = json.loads((root / ".accept" / "profile.json").read_text())
+        except (OSError, ValueError):
+            pass
+        self.acc_files = {t["file"] for t in prof.get("acceptance", []) if isinstance(t, dict) and t.get("file")}
+        self.deploy_files = {d["file"] for d in prof.get("deploy", []) if isinstance(d, dict) and d.get("file") in self.files}
+        self.item_keys, self.item_scripts = {}, {}
+        for it in self.items:
+            try:
+                n = norm(shlex.split(it["cmd"]))
+            except ValueError:
+                continue
+            self.item_keys[tuple(n)] = it["id"]
+            for tok in n:
+                if tok in self.files:
+                    self.acc_files.add(tok)
+            if n and n[0] in self.files:
+                self.item_scripts.setdefault(n[0], []).append(n[1:])
+        self.aliases, self.targets, self._suite_scripts = set(), set(), {}
+        self.bin_dir, self.install_cli = self._find_cli()
+        self.acc_override = acc_override
+
+    def _files(self):
+        out = git(self.root, "ls-files", "-z", "-co", "--exclude-standard")
+        if out is None:
+            out = "\0".join(str(p.relative_to(self.root)) for p in self.root.rglob("*") if p.is_file())
+        return {f for f in out.split("\0") if f and not set(f.split("/")[:-1]) & SKIP and (self.root / f).is_file()}
+
+    def _find_cli(self):
+        for d in ("scripts", "bin", "script", "tools"):
+            p = self.root / d / "accept"
+            if p.is_file() and "acceptance testing fitted" in p.read_text(errors="ignore")[:400]:
+                return d, False
+        return "scripts", True
+
+    def acc(self, kind, where=""):
+        """How a file of this kind calls the CLI."""
+        if self.acc_override:
+            return self.acc_override
+        if kind in ("ci", "gh"):
+            return f"python3 {self.bin_dir}/accept"
+        if kind == "shell":
+            return f'"$(git rev-parse --show-toplevel)/{self.bin_dir}/accept"'
+        return os.path.relpath(self.root / self.bin_dir / "accept", self.root / where)
+
+    def is_acc_dir(self, p):
+        p = p.rstrip("/")
+        return bool(p) and (self.root / p).is_dir() and any(f.startswith(p + "/") for f in self.acc_files)
+
+    # ------------------------------------------------------------ classification
+
+    def classify(self, text, weak=False):
+        """('suite', why) | ('item', id) | ('accept', '') | ('review', why) | None for one simple command."""
+        try:
+            toks = shlex.split(PREFIX.sub("", text))
+        except ValueError:
+            return None
+        if not toks:
+            return None
+        if any(os.path.basename(t) == "accept" for t in toks[:2]):
+            return ("accept", "")
+        n = norm(toks)
+        if tuple(n) in self.item_keys:
+            return ("item", self.item_keys[tuple(n)])
+        if toks[0] in ("npm", "yarn", "pnpm", "bun"):
+            rest = toks[1:]
+            if rest and rest[0] in ("run", "run-script"):
+                rest = rest[1:]
+            elif toks[0] == "npm" and rest and rest[0] in ("test", "t"):
+                rest = ["test"] + rest[1:]
+            elif toks[0] in ("npm", "bun"):
+                rest = []
+            if rest and rest[0] in self.aliases:
+                return ("suite", f"script {rest[0]} runs the suite") if len(rest) == 1 else \
+                    ("review", f"runs the suite script {rest[0]} with extra arguments")
+        if toks[0] in ("make", "gmake", "$(MAKE)", "${MAKE}"):
+            tg, skip = [], False
+            for t in toks[1:]:
+                if skip:
+                    skip = False
+                elif t in ("-C", "-f"):
+                    skip = True
+                elif not t.startswith("-") and "=" not in t:
+                    tg.append(t)
+            hit = [t for t in tg if t in self.targets]
+            if hit:
+                return ("suite", f"make target {hit[0]} runs the suite") if len(hit) == len(tg) else \
+                    ("review", f"make target {hit[0]} runs the suite, alongside other targets")
+        if n[:2] == ["playwright", "test"]:
+            args, pos, skip = n[2:], [], False
+            for a in args:
+                if skip:
+                    skip = False
+                elif a.split("=")[0] in PW_FILTER:
+                    return ("review", "playwright test with a filter")
+                elif a in PW_VALUE:
+                    skip = True
+                elif not a.startswith("-"):
+                    pos.append(a)
+            if all(self.is_acc_dir(p) for p in pos):
+                return ("suite", "playwright test runs every spec")
+            return ("review", "playwright test with file arguments")
+        if n[:2] == ["cypress", "run"]:
+            if any(a.split("=")[0] in ("--spec", "-s") for a in n[2:]):
+                return ("review", "cypress run with --spec")
+            return ("suite", "cypress run runs every spec")
+        if n and n[0] in self.files:
+            if self.suite_script(n[0]):
+                return ("suite", f"{n[0]} runs the suite") if len(n) == 1 else ("review", f"{n[0]} runs the suite; called with arguments")
+            if n[0] in self.item_scripts:
+                if len(n) == 1 and all(a for a in self.item_scripts[n[0]]):
+                    return ("suite", f"{n[0]} with no step runs every step")
+                return ("review", f"runs {n[0]}, which accept.json splits into steps")
+        if n and n[0] in TEST_RUNNERS:
+            pos = [a for a in n[1:] if not a.startswith("-")]
+            if pos and all(self.is_acc_dir(p) for p in pos):
+                return ("suite", f"{n[0]} on the acceptance directory")
+        if any(t.rstrip("/") in self.acc_files or self.is_acc_dir(t) for t in n):
+            return ("review", "runs acceptance files in a form accept-wire does not rewrite")
+        if weak and WEAK.search(text):
+            return ("review", "looks like an acceptance run")
+        return None
+
+    def suite_body(self, cmds):
+        """Do these commands only run the suite (at least one suite call, or two or more items)?"""
+        suite = items = 0
+        for c in cmds:
+            for a, b, _ in split_cmd(c):
+                k = self.classify(c[a:b])
+                if k and k[0] == "suite":
+                    suite += 1
+                elif k and k[0] == "item":
+                    items += 1
+                else:
+                    try:
+                        w = shlex.split(PREFIX.sub("", c[a:b]))[:1]
+                    except ValueError:
+                        return False
+                    if not w or w[0] not in HARMLESS:
+                        return False
+        return suite > 0 or items > 1
+
+    def suite_script(self, rel):
+        if rel in self._suite_scripts:
+            return self._suite_scripts[rel]
+        self._suite_scripts[rel] = False  # recursion guard
+        ok = False
+        if rel.endswith((".sh", ".bash")) and not DEPLOYISH.search(Path(rel).name):
+            lines = [x for x in read_text(self.root / rel).splitlines()[1:] if x.strip() and not x.strip().startswith("#")]
+            ok = bool(lines) and self.suite_body(lines)
+        self._suite_scripts[rel] = ok
+        return ok
+
+
+def read_text(p):
+    try:
+        return p.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+# ------------------------------------------------------------ finding command lines
+
+class Cmd:
+    def __init__(self, file, idx, off, text, ctx):
+        self.file, self.idx, self.off, self.text, self.ctx = file, idx, off, text, ctx
+
+
+def ctx(kind, file, name="", prod=False, edit=True, weak=False, block=None, deploy=True):
+    return {"kind": kind, "file": file, "name": name, "prod": prod, "edit": edit, "weak": weak,
+            "block": block or (file, name), "deploy": deploy}
+
+
+def shell_cmds(rel, lines, edit=True):
+    out, heredoc, cont = [], None, ""
+    c = ctx("shell", rel, prod=bool(PROD.search(rel)), edit=edit, weak=True)
+    for i, line in enumerate(lines):
+        if heredoc:
+            if line.strip() == heredoc:
+                heredoc = None
+            continue
+        s = line.strip()
+        if not s or s.startswith("#") or (i == 0 and s.startswith("#!")):
+            continue
+        m = re.search(r"<<-?\s*['\"]?(\w+)", line)
+        if m:
+            heredoc = m.group(1)
+        if line.rstrip().endswith("\\") or cont:
+            cont += line.rstrip().rstrip("\\") + " "
+            if not line.rstrip().endswith("\\"):
+                out.append(Cmd(rel, i, 0, cont, dict(c, edit=False)))
+                cont = ""
+            continue
+        off = len(line) - len(line.lstrip())
+        out.append(Cmd(rel, i, off, line[off:], c))
+    return out
+
+
+def package_cmds(p, rel, lines):
+    try:
+        scripts = json.loads("\n".join(lines)).get("scripts") or {}
+    except (ValueError, AttributeError):
+        return [], {}
+    start = next((i for i, x in enumerate(lines) if re.search(r'"scripts"\s*:\s*\{', x)), None)
+    out, bodies = [], {}
+    for name, val in scripts.items():
+        if not isinstance(val, str):
+            continue
+        bodies[name] = val
+        if start is None:
+            continue
+        rx = re.compile(r'^\s*"' + re.escape(name) + r'"\s*:\s*"((?:[^"\\]|\\.)*)"')
+        for i in range(start, len(lines)):
+            m = rx.match(lines[i])
+            if m:
+                dep = bool(DEPLOYISH.search(name))
+                out.append(Cmd(rel, i, m.start(1), val, ctx("package", rel, name, bool(PROD.search(name)),
+                                                              edit=m.group(1) == val, weak=True, deploy=dep)))
+                break
+    return out, bodies
+
+
+def make_cmds(rel, lines):
+    out, bodies, target = [], {}, None
+    for i, line in enumerate(lines):
+        m = re.match(r"^([A-Za-z0-9_.\-/]+(?:\s+[A-Za-z0-9_.\-/]+)*)\s*::?(?!=)\s*([^=].*)?$", line)
+        if m and not line.startswith("\t"):
+            target = m.group(1).split()[0]
+            bodies.setdefault(target, [])
+            continue
+        if target and line.startswith("\t"):
+            body = line[1:].lstrip("@-+ ")
+            off = len(line) - len(body)
+            bodies[target].append(body)
+            out.append(Cmd(rel, i, off, body, ctx("make", rel, target, bool(PROD.search(target)), weak=True,
+                                                   deploy=bool(DEPLOYISH.search(target)))))
+        elif line.strip() and not line.startswith("\t") and not line.startswith("#"):
+            target = None
+    return out, bodies
+
+
+def gh_cmds(rel, lines):
+    out, job, jobs_at, job_ind, block, blk = [], "", False, None, None, 0
+    prod_jobs = set()
+    for i, line in enumerate(lines):
+        ind = len(line) - len(line.lstrip())
+        if re.match(r"^jobs:\s*$", line):
+            jobs_at = True
+            continue
+        if jobs_at and line.strip() and not line.lstrip().startswith("#"):
+            if ind == 0:
+                jobs_at = False
+            elif job_ind is None or ind <= job_ind:
+                m = re.match(r"^\s+([\w.-]+):\s*$", line)
+                if m:
+                    job_ind, job = ind, m.group(1)
+            if re.match(r"^\s*environment:\s*['\"]?.*prod", line, re.I) or re.match(r"^\s*name:\s*['\"]?.*prod", line, re.I):
+                prod_jobs.add(job)
+        if block is not None:
+            if not line.strip() or ind > block:
+                if line.strip() and not line.strip().startswith("#"):
+                    out.append(Cmd(rel, i, ind, line[ind:], ctx("gh", rel, job, block=(rel, job, blk), weak=True)))
+                continue
+            block = None
+        m = re.match(r"^(\s*)(-\s+)?run:\s*(.*?)\s*$", line)
+        if m:
+            v = m.group(3)
+            if re.match(r"^[|>][-+0-9]*$", v):
+                block, blk = len(m.group(1)) + len(m.group(2) or ""), blk + 1
+            elif v:
+                off = line.index(v, m.end(2) if m.group(2) else len(m.group(1)))
+                if v[0] in "'\"" and v[-1] == v[0]:
+                    v, off = v[1:-1], off + 1
+                out.append(Cmd(rel, i, off, v, ctx("gh", rel, job, weak=True)))
+    for c in out:
+        c.ctx["prod"] = bool(PROD.search(rel) or PROD.search(c.ctx["name"]) or c.ctx["name"] in prod_jobs)
+    return out
+
+
+def ci_cmds(rel, lines):
+    out, top = [], ""
+    for i, line in enumerate(lines):
+        if re.match(r"^[\w.-]+:", line):
+            top = line.split(":")[0]
+        m = re.match(r"^(\s*(?:-\s+)?(?:(?:script|run|command|sh)\s*:?\s*)?)(['\"]?)(.+?)\2\s*$", line)
+        if m and m.group(3).strip() and not line.lstrip().startswith("#"):
+            out.append(Cmd(rel, i, m.start(3), m.group(3), ctx("ci", rel, top, bool(PROD.search(rel + " " + top)))))
+    return out
+
+
+# ------------------------------------------------------------ planning
+
+def build_plan(pr, gate=False):
+    root, files = pr.root, pr.files
+    texts, cmds, reviews, edits, gates = {}, [], [], {}, []
+
+    def lines_of(rel):
+        if rel not in texts:
+            p = root / rel
+            if p.is_symlink() or not inside(root, p):
+                texts[rel] = None
+            else:
+                try:
+                    texts[rel] = p.read_bytes().decode("utf-8").splitlines(True)
+                except (OSError, UnicodeDecodeError):
+                    texts[rel] = None
+        return texts[rel]
+
+    def plain(rel):
+        ls = lines_of(rel)
+        return [x.rstrip("\r\n") for x in ls] if ls is not None else None
+
+    # aliases: package.json scripts and make targets that only run the suite
+    pkgs = sorted(f for f in files if f.split("/")[-1] == "package.json")
+    makes = sorted(f for f in files if f.split("/")[-1] in ("Makefile", "makefile", "GNUmakefile") or f.endswith(".mk"))
+    bodies = []
+    for rel in pkgs:
+        ls = plain(rel)
+        if ls is not None:
+            c, b = package_cmds(root / rel, rel, ls)
+            cmds += [x for x in c if x.ctx["deploy"]]
+            bodies.append((pr.aliases, b, lambda v: [v]))
+    for rel in makes:
+        ls = plain(rel)
+        if ls is not None:
+            c, b = make_cmds(rel, ls)
+            cmds += [x for x in c if x.ctx["deploy"]]
+            bodies.append((pr.targets, b, lambda v: v))
+    changed = True
+    while changed:
+        changed = False
+        for into, b, lst in bodies:
+            for name, body in b.items():
+                if name not in into and not DEPLOYISH.search(name) and body and pr.suite_body(lst(body)):
+                    into.add(name)
+                    changed = True
+
+    for rel in sorted(files):
+        name = rel.split("/")[-1]
+        if not (DEPLOYISH.search(name) or rel in pr.deploy_files) or rel.startswith(".github/"):
+            continue
+        ls = plain(rel)
+        if ls is None:
+            continue
+        shellish = name.endswith((".sh", ".bash")) or ("." not in name and ls and re.match(r"#!.*\b(ba|z)?sh\b", ls[0] or ""))
+        if shellish:
+            cmds += shell_cmds(rel, ls)
+        elif name.endswith((".py", ".js", ".mjs", ".cjs", ".ts")):
+            for i, x in enumerate(ls):
+                if any(it["cmd"] in x for it in pr.items) or re.search(r"playwright\s+test|cypress\s+run", x):
+                    reviews.append({"file": rel, "line": i + 1, "text": x.strip()[:120],
+                                    "why": "deploy script in a language accept-wire does not edit"})
+    for rel in sorted(files):
+        if rel.startswith(".github/workflows/") and rel.endswith((".yml", ".yaml")):
+            ls = plain(rel)
+            if ls is not None:
+                cmds += gh_cmds(rel, ls)
+        elif rel in CI_FILES:
+            ls = plain(rel)
+            if ls is not None:
+                cmds += ci_cmds(rel, ls)
+
+    # classify, group, decide
+    called = {t for it in pr.items for t in norm(shlex.split(it["cmd"]) if _ok(it["cmd"]) else [])}
+    singles, blocks, touched = [], {}, set()
+
+    def review(c, why, text=None):
+        reviews.append({"file": c.file, "line": c.idx + 1, "text": (text or c.text).strip()[:120], "why": why})
+
+    def propose(c, a, b, why):
+        new = pr.acc(c.ctx["kind"], str(Path(c.file).parent)) + (" run --tier full" if c.ctx["prod"] else " run")
+        touched.add(c.ctx["block"])
+        if not c.ctx["edit"]:
+            return review(c, f"{why}; not edited automatically (escaped or continued line)")
+        if c.file in called or c.ctx["name"] and c.ctx["kind"] in ("package", "make") and c.ctx["name"] in called:
+            return review(c, f"{why}; an accept.json item runs this, so rewriting it would make accept run call itself")
+        edits.setdefault(c.file, []).append(("sub", c.idx, c.off + a, c.off + b, new, why, c.ctx["prod"]))
+        return True
+
+    for c in cmds:
+        blocks.setdefault(c.ctx["block"], []).append(c)
+        segs = split_cmd(c.text)
+        ks = [pr.classify(c.text[a:b], c.ctx["weak"]) for a, b, _ in segs]
+        if any(k and k[0] in ("accept", "suite", "item", "review") for k in ks):
+            touched.add(c.ctx["block"])
+        i = 0
+        while i < len(segs):
+            k = ks[i]
+            if not k or k[0] not in ("suite", "item"):
+                if k and k[0] == "review":
+                    review(c, k[1], c.text[segs[i][0]:segs[i][1]])
+                i += 1
+                continue
+            j = i
+            while j + 1 < len(segs) and segs[j][2] in ("&&", ";") and ks[j + 1] and ks[j + 1][0] in ("suite", "item"):
+                j += 1
+            grp = ks[i:j + 1]
+            a = segs[i][0] + len(c.text[segs[i][0]:]) - len(PREFIX.sub("", c.text[segs[i][0]:]))
+            if any(k[0] == "suite" for k in grp) or len(grp) > 1:
+                why = next((k[1] for k in grp if k[0] == "suite"), f"runs items {', '.join(k[1] for k in grp)} one by one")
+                propose(c, a, segs[j][1], why)
+            elif len(segs) == 1:
+                singles.append((c, a, segs[j][1], grp[0][1]))
+            else:
+                review(c, f"runs one acceptance item ({grp[0][1]}); accept run would change what runs")
+            i = j + 1
+
+    # whole lines that each run one item, adjacent in the same block -> one `accept run`
+    pos = {id(c): n for blk in blocks.values() for n, c in enumerate(blk)}
+    run = []
+    for s in singles + [None]:
+        if run and (s is None or s[0].ctx["block"] != run[-1][0].ctx["block"] or pos[id(s[0])] != pos[id(run[-1][0])] + 1):
+            if len(run) > 1:
+                c0 = run[0][0]
+                if propose(c0, run[0][1], run[0][2], f"runs items {', '.join(r[3] for r in run)} one by one"):
+                    edits[c0.file] += [("del", r[0].idx) for r in run[1:]]
+            else:
+                review(run[0][0], f"runs one acceptance item ({run[0][3]}); accept run would change what runs")
+            run = []
+        if s is not None:
+            run.append(s)
+
+    # optional `accept gate` before deploy steps in entry points that run no acceptance at all
+    for blk, cs in blocks.items():
+        c0 = cs[0]
+        if blk in touched or c0.ctx["kind"] not in ("shell", "package", "make") or not c0.ctx["deploy"] or not c0.ctx["edit"]:
+            continue
+        d = next((c for c in cs if DEPLOY_CMD.search(c.text)), None)
+        if d is None:
+            continue
+        g = pr.acc(d.ctx["kind"], str(Path(d.file).parent)) + " gate"
+        if d.ctx["kind"] == "package":
+            op = ("sub", d.idx, d.off, d.off, g + " && ", "guard the deploy with accept gate", False)
+        else:
+            lead = plain(d.file)[d.idx][:d.off]
+            op = ("ins", d.idx, lead + g, "guard the deploy with accept gate")
+        gates.append({"file": d.file, "line": d.idx + 1, "new": g, "op": op})
+        if gate:
+            edits.setdefault(d.file, []).append(op)
+
+    # render the new texts
+    out = []
+    for rel, ops in sorted(edits.items()):
+        old = lines_of(rel)
+        cur = list(old)
+        for o in sorted((o for o in ops if o[0] == "sub"), key=lambda o: (o[1], -o[2])):
+            ln = cur[o[1]]
+            body = ln.rstrip("\r\n")
+            cur[o[1]] = body[:o[2]] + o[4] + body[o[3]:] + ln[len(body):]
+        dels = {o[1] for o in ops if o[0] == "del"}
+        ins = {o[1]: o[2] for o in ops if o[0] == "ins"}
+        new = []
+        for n, ln in enumerate(cur):
+            if n in ins:
+                new.append(ins[n] + (ln[len(ln.rstrip("\r\n")):] or "\n"))
+            if n not in dels:
+                new.append(ln)
+        changes = [{"line": o[1] + 1, "old": old[o[1]].strip()[:120], "why": o[5] if o[0] == "sub" else o[3],
+                    "tier": "gate" if o[0] == "ins" or o[4].endswith("gate && ") else "full" if o[6] else "changed"} for o in ops if o[0] in ("sub", "ins")]
+        out.append({"file": rel, "old": "".join(old), "new": "".join(new), "changes": changes})
+    return out, reviews, gates
+
+
+def _ok(cmd):
+    try:
+        shlex.split(cmd)
+        return True
+    except ValueError:
+        return False
+
+
+def installs(pr):
+    """[(rel, bytes, mode, what)] for files to install, plus notes."""
+    root, out, notes = pr.root, [], []
+    render = lambda t: t.replace("scripts/accept", f"{pr.bin_dir}/accept")
+    if pr.install_cli and not pr.acc_override:
+        for name in ("accept", "accept-eval"):
+            src, rel = HERE / name, f"{pr.bin_dir}/{name}"
+            if (root / rel).exists():
+                notes.append(f"{rel} exists and is not acceptance-optimizer's CLI; pass --accept CMD")
+            elif src.is_file():
+                out.append((rel, src.read_bytes(), 0o755, "the accept CLI, so deploy scripts and CI can call it"))
+    hooks = git(root, "rev-parse", "--git-path", "hooks")
+    gitdir = git(root, "rev-parse", "--git-common-dir")
+    tpl = HERE.parent / "templates" / "pre-push"
+    if hooks and gitdir and tpl.is_file():
+        hp = (root / hooks.strip()).resolve() / "pre-push"
+        if not inside(root, hp) or not inside((root / gitdir.strip()).resolve(), hp):
+            notes.append(f"git hooks live in {hooks.strip()} (core.hooksPath); add `{pr.bin_dir}/accept check` to its pre-push by hand")
+        else:
+            body = render(tpl.read_text()).encode()
+            rel = os.path.relpath(hp, root)
+            if not hp.exists():
+                out.append((rel, body, 0o755, "pre-push hook: accept check before every push"))
+            elif hp.read_bytes() != body:
+                notes.append(f"{rel} exists and is not ours; left alone. Add `{pr.bin_dir}/accept check` to it by hand")
+    wf = HERE.parent / "templates" / "github" / "accept.yml"
+    if (root / ".github").is_dir() and wf.is_file():
+        have = any(f.startswith(".github/workflows/") and "accept check" in read_text(root / f) for f in pr.files)
+        if not have and not (root / ".github/workflows/accept.yml").exists():
+            out.append((".github/workflows/accept.yml", render(wf.read_text()).encode(), 0o644,
+                        "CI: accept check and the gate tier on every pull request (add toolchain setup to its gate job)"))
+    return out, notes
+
+
+def dirty(root, rels):
+    if not rels:
+        return set()
+    out = git(root, "status", "--porcelain=v1", "-z", "--", *rels) or ""
+    return {e[3:] for e in out.split("\0") if len(e) > 3}
+
+
+def load_record(root):
+    try:
+        return json.loads((root / RECORD).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def diff_text(plan, inst):
+    d = []
+    for e in plan:
+        d += [x.rstrip("\r\n") + "\n" for x in difflib.unified_diff(e["old"].splitlines(True), e["new"].splitlines(True),
+                                                                      f"a/{e['file']}", f"b/{e['file']}")]
+    for rel, _, _, what in inst:
+        d.append(f"+++ new file {rel}  ({what})\n")
+    return "".join(d)
+
+
+# ------------------------------------------------------------ commands
+
+def do_plan(args, pr, apply):
+    plan, reviews, gates = build_plan(pr, args.gate)
+    inst, notes = installs(pr)
+    rec = load_record(pr.root) or {"version": 1, "edits": [], "installed": []}
+    ours = {e["file"]: e["after_sha"] for e in rec.get("edits", [])}
+    blocked = sorted(f for f in dirty(pr.root, [e["file"] for e in plan])
+                     if ours.get(f) != sha((pr.root / f).read_bytes()))
+    if any(e["file"].startswith(".github/workflows/") for e in plan):
+        notes.append("selection in CI needs history: give actions/checkout `fetch-depth: 0`")
+    if gates and not args.gate:
+        notes.append(f"{len(gates)} deploy step(s) run no acceptance tests; --gate puts `accept gate` before them "
+                     "(it needs a passing local run for HEAD, so not for deploys that run only in CI)")
+    res = {"mode": "apply" if apply else "dry-run", "root": str(pr.root),
+           "accept": pr.acc_override or f"{pr.bin_dir}/accept",
+           "edits": [dict(file=e["file"], **c) for e in plan for c in e["changes"]],
+           "install": [{"file": r, "what": w} for r, _, _, w in inst], "review": reviews,
+           "gate": [{k: g[k] for k in ("file", "line", "new")} for g in gates],
+           "blocked": blocked if not args.force else [], "notes": notes, "diff": diff_text(plan, inst)}
+    code = 0
+    if apply:
+        if res["blocked"]:
+            code = 1
+            res["applied"] = False
+        elif not plan and not inst:
+            res["applied"], res["nothing_to_do"] = False, True
+            if not (pr.root / RECORD).exists():  # remember that the deploy path was checked (accept status reads this)
+                rec["applied_at"] = datetime.datetime.now().isoformat(timespec="seconds")
+                (pr.root / RECORD).parent.mkdir(parents=True, exist_ok=True)
+                (pr.root / RECORD).write_text(json.dumps(rec, indent=1) + "\n")
+        else:
+            changed = []
+            byfile = {e["file"]: e for e in rec["edits"]}
+            for e in plan:
+                p = pr.root / e["file"]
+                cur = p.read_bytes()
+                if e["file"] not in byfile:
+                    bk = BACKUPS / "backup" / e["file"]
+                    (pr.root / bk).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(p, pr.root / bk)
+                    byfile[e["file"]] = {"file": e["file"], "before_sha": sha(cur), "backup": bk.as_posix()}
+                data = e["new"].encode("utf-8")
+                p.write_bytes(data)
+                byfile[e["file"]]["after_sha"] = sha(data)
+                changed.append(e["file"])
+            for rel, data, mode, _ in inst:
+                p = pr.root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(data)
+                p.chmod(mode)
+                rec["installed"].append({"file": rel, "sha": sha(data)})
+            rec["edits"] = list(byfile.values())
+            rec["applied_at"] = datetime.datetime.now().isoformat(timespec="seconds")
+            (pr.root / RECORD).parent.mkdir(parents=True, exist_ok=True)
+            (pr.root / RECORD).write_text(json.dumps(rec, indent=1) + "\n")
+            res.update(applied=True, changed=changed, installed=[r for r, *_ in inst], record=RECORD.as_posix())
+    if args.json:
+        print(json.dumps(res, indent=1))
+        return code
+    if res["diff"]:
+        print(res["diff"], end="")
+    print(f"accept wire: {len(res['edits'])} edit(s) in {len(plan)} file(s), {len(inst)} install(s), "
+          f"{len(reviews)} to review by hand. CLI: {res['accept']}")
+    for e in res["edits"]:
+        print(f"  edit    {e['file']}:{e['line']}  [{e['tier']}] {e['why']}")
+    for i in res["install"]:
+        print(f"  install {i['file']}  {i['what']}")
+    for r in reviews:
+        print(f"  review  {r['file']}:{r['line']}  {r['text']}  ({r['why']})")
+    for n in notes:
+        print(f"  note    {n}")
+    if res["blocked"]:
+        print(f"refused: uncommitted changes in {', '.join(blocked)}. Commit or stash them, or pass --force.")
+    elif apply and res.get("nothing_to_do"):
+        print("nothing to do: already wired.")
+    elif apply:
+        print(f"applied. Record: {RECORD.as_posix()}. Undo: accept wire --undo")
+    elif plan or inst:
+        print("dry run: nothing changed. Apply with: accept wire --apply")
+    else:
+        print("nothing to wire.")
+    return code
+
+
+def do_undo(args, root):
+    rec = load_record(root)
+    res = {"mode": "undo", "restored": [], "removed": [], "refused": []}
+    if rec is None:
+        res["nothing_to_do"] = True
+    else:
+        keep_e, keep_i = [], []
+        for e in rec.get("edits", []):
+            p, bk = root / e["file"], root / e.get("backup", "")
+            cur = sha(p.read_bytes()) if p.is_file() else None
+            if cur == e["before_sha"]:
+                continue
+            if (cur != e["after_sha"] and not args.force) or not bk.is_file() or not inside(root, p):
+                res["refused"].append({"file": e["file"], "why": f"changed since accept wire --apply; original kept in {e.get('backup')}"})
+                keep_e.append(e)
+                continue
+            mode = p.stat().st_mode if p.exists() else None
+            p.write_bytes(bk.read_bytes())
+            if mode is not None:
+                p.chmod(mode & 0o7777)
+            res["restored"].append(e["file"])
+        for i in rec.get("installed", []):
+            p = root / i["file"]
+            if not p.exists():
+                continue
+            if sha(p.read_bytes()) != i["sha"] and not args.force:
+                res["refused"].append({"file": i["file"], "why": "changed since accept wire installed it; left in place"})
+                keep_i.append(i)
+                continue
+            p.unlink()
+            res["removed"].append(i["file"])
+        if keep_e or keep_i:
+            rec.update(edits=keep_e, installed=keep_i)
+            (root / RECORD).write_text(json.dumps(rec, indent=1) + "\n")
+        else:
+            (root / RECORD).unlink()
+            shutil.rmtree(root / BACKUPS, ignore_errors=True)
+            try:
+                (root / ".accept").rmdir()  # only if wire was all that was in it
+            except OSError:
+                pass
+    if args.json:
+        print(json.dumps(res, indent=1))
+    else:
+        for f in res["restored"]:
+            print(f"  restored {f}")
+        for f in res["removed"]:
+            print(f"  removed  {f}")
+        for r in res["refused"]:
+            print(f"  refused  {r['file']}: {r['why']}")
+        print("nothing to undo." if res.get("nothing_to_do") else
+              "undo incomplete; the record keeps what was refused (--force overrides)." if res["refused"] else "undone.")
+    return 1 if res["refused"] else 0
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="accept wire", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    g = ap.add_mutually_exclusive_group()
+    g.add_argument("--apply", action="store_true", help="make the edits and installs")
+    g.add_argument("--undo", action="store_true", help="restore what --apply changed")
+    ap.add_argument("--json", action="store_true", help="machine-readable plan or result")
+    ap.add_argument("--root", help="project directory (default: git top level of the current directory)")
+    ap.add_argument("--force", action="store_true", help="edit files with uncommitted changes; undo over later changes")
+    ap.add_argument("--gate", action="store_true", help="also put `accept gate` before deploy steps that run no acceptance tests")
+    ap.add_argument("--accept", metavar="CMD", help="how scripts call the CLI (default: the copy in the repo)")
+    args = ap.parse_args()
+    start = Path(args.root or ".").resolve()
+    if not start.is_dir():
+        die(f"{start} is not a directory")
+    top = git(start, "rev-parse", "--show-toplevel")
+    root = Path(top.strip()) if top else start
+    if args.undo:
+        sys.exit(do_undo(args, root))
+    sys.exit(do_plan(args, Project(root, args.accept), args.apply))
+
+
+if __name__ == "__main__":
+    main()

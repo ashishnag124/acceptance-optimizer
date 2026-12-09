@@ -19,6 +19,8 @@ def test_plugin_manifest():
     m = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())
     assert re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", m["name"])
     assert m["version"] and m["description"] and m["author"]["name"]
+    assert m["version"] == "0.3.0"
+    assert m["homepage"] == "https://acceptance-optimizer.launchpa.dev"
     # Component directories are found by default location; nothing to point at.
     for key in ("commands", "agents", "skills", "hooks"):
         assert key not in m
@@ -31,6 +33,15 @@ def test_marketplace_lists_this_repo_as_the_plugin():
     [entry] = mk["plugins"]
     assert entry["name"] == plugin["name"]  # entry name and manifest name must match
     assert entry["source"] == "./"
+    assert "version" not in entry  # plugin.json carries it; a second copy only drifts
+
+
+def test_no_placeholder_repository_links():
+    # Nothing we ship points at a GitHub repository that does not exist.
+    for p in [*(ROOT / ".claude-plugin").iterdir(), *(ROOT / "templates").rglob("*"), ROOT / "install.sh"]:
+        if p.is_file():
+            text = p.read_text()
+            assert "OWNER/" not in text and "github.com/" not in text, p
 
 
 @pytest.mark.skipif(not shutil.which("claude"), reason="claude CLI not installed")
@@ -206,3 +217,302 @@ def test_readme_documents_every_cli_option():
         assert opts, p.stderr
         missing = sorted(o for o in opts if f"`{o}" not in readme)
         assert not missing, f"{' '.join(cmd)}: options not in README.md: {missing}"
+
+
+# ------------------------------------------------------------ distribution site and bootstrap
+
+SITE_URL = "https://acceptance-optimizer.launchpa.dev"
+SITE_FILES = {"index.html", "404.html", "styles.css", "install.sh", "VERSION", "marketplace.json",
+              "acceptance-optimizer.tgz", "acceptance-optimizer.tgz.sha256",
+              "acceptance-optimizer.zip", "acceptance-optimizer.zip.sha256"}
+BASH = shutil.which("bash")
+needs_bash_curl = pytest.mark.skipif(not (BASH and shutil.which("curl") and shutil.which("tar")),
+                                     reason="bash, curl and tar are needed to run the bootstrap")
+
+
+def build_site(out, root=ROOT, **extra):
+    """Run scripts/build-site.sh into OUT; SITE_URL and PREVIEW_IMAGE come only from EXTRA."""
+    env = {k: v for k, v in os.environ.items() if k not in ("SITE_URL", "PREVIEW_IMAGE")}
+    env.update(SOURCE_DATE_EPOCH="1765000000", **extra)
+    p = subprocess.run(["sh", str(root / "scripts" / "build-site.sh"), "--out", str(out)],
+                       capture_output=True, text=True, env=env, timeout=120)
+    assert p.returncode == 0, p.stdout + p.stderr
+    return p.stdout
+
+
+@pytest.fixture(scope="module")
+def site(tmp_path_factory):
+    base = tmp_path_factory.mktemp("site")
+    (base / "build.log").write_text(build_site(base / "site"))
+    return base / "site"
+
+
+def tgz_names(path):
+    import tarfile
+    with tarfile.open(path) as t:
+        return t.getnames()
+
+
+def test_build_site_produces_every_file(site):
+    assert {p.name for p in site.iterdir()} == SITE_FILES
+    for name in SITE_FILES:
+        assert name in (site.parent / "build.log").read_text()  # the build prints its file list
+    version = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())["version"]
+    assert (site / "VERSION").read_text() == version + "\n"
+    assert os.access(site / "install.sh", os.X_OK)
+
+
+def test_tgz_has_one_top_dir_and_the_plugin(site):
+    names = tgz_names(site / "acceptance-optimizer.tgz")
+    assert {n.split("/")[0] for n in names} == {"acceptance-optimizer"}
+    for required in ("bin/accept", "bin/accept-eval", ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json",
+                     "hooks/hooks.json", "skills/acceptance/SKILL.md", "install.sh", "LICENSE"):
+        assert f"acceptance-optimizer/{required}" in names, required
+    for n in names:
+        parts = n.split("/")
+        assert not {".git", "__pycache__", ".accept", ".pytest_cache"} & set(parts), n
+        assert len(parts) < 2 or parts[1] not in ("dist", "site"), n
+    import tarfile
+    with tarfile.open(site / "acceptance-optimizer.tgz") as t:
+        assert t.getmember("acceptance-optimizer/bin/accept").mode & 0o111
+        assert {m.uid for m in t.getmembers()} == {0}
+
+
+def test_checksums_match(site):
+    import hashlib
+    for name in ("acceptance-optimizer.tgz", "acceptance-optimizer.zip"):
+        digest = hashlib.sha256((site / name).read_bytes()).hexdigest()
+        assert (site / f"{name}.sha256").read_text() == f"{digest}  {name}\n"
+    tgz_digest = hashlib.sha256((site / "acceptance-optimizer.tgz").read_bytes()).hexdigest()
+    assert tgz_digest in (site / "index.html").read_text()
+
+
+def test_zip_matches_tgz(site):
+    import zipfile
+    with zipfile.ZipFile(site / "acceptance-optimizer.zip") as z:
+        znames = {n.rstrip("/") for n in z.namelist()}
+        assert (z.getinfo("acceptance-optimizer/bin/accept").external_attr >> 16) & 0o111
+    assert znames == {n.rstrip("/") for n in tgz_names(site / "acceptance-optimizer.tgz")}
+
+
+def test_hosted_marketplace_uses_a_pinned_archive(site):
+    import hashlib
+    mk = json.loads((site / "marketplace.json").read_text())
+    plugin = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())
+    [entry] = mk["plugins"]
+    assert mk["name"] == entry["name"] == plugin["name"]
+    assert entry["version"] == plugin["version"]
+    src = entry["source"]
+    assert src["source"] == "archive"  # a URL marketplace cannot use relative paths; archive needs no git host
+    assert src["url"] == f"{SITE_URL}/acceptance-optimizer.zip"
+    assert src["sha256"] == hashlib.sha256((site / "acceptance-optimizer.zip").read_bytes()).hexdigest()
+
+
+@pytest.mark.skipif(not shutil.which("claude"), reason="claude CLI not installed")
+def test_hosted_marketplace_validates(site):
+    p = subprocess.run(["claude", "plugin", "validate", str(site / "marketplace.json")],
+                       capture_output=True, text=True, timeout=120)
+    assert p.returncode == 0 and "Validation passed" in p.stdout, p.stdout + p.stderr
+
+
+def test_build_is_deterministic(site, tmp_path):
+    build_site(tmp_path / "again")
+    for name in SITE_FILES:
+        assert (tmp_path / "again" / name).read_bytes() == (site / name).read_bytes(), name
+
+
+def test_build_substitutes_site_url_and_preview_image(site, tmp_path):
+    html = (site / "index.html").read_text()
+    assert "og:image" not in html and "summary_large_image" not in html  # no PREVIEW_IMAGE: dropped
+    assert f"curl -fsSL {SITE_URL}/install.sh | bash" in html
+    build_site(tmp_path / "s", SITE_URL="https://example.test/", PREVIEW_IMAGE="https://example.test/card.png")
+    html = (tmp_path / "s" / "index.html").read_text()
+    assert '<meta property="og:image" content="https://example.test/card.png">' in html
+    assert '<meta name="twitter:card" content="summary_large_image">' in html
+    assert "curl -fsSL https://example.test/install.sh | bash" in html and SITE_URL not in html
+    assert 'ACCEPT_SITE_URL:-https://example.test}' in (tmp_path / "s" / "install.sh").read_text()
+    for name in ("index.html", "404.html", "install.sh", "marketplace.json"):
+        assert not re.search(r"__[A-Z_]+__", (tmp_path / "s" / name).read_text()), name
+
+
+def test_html_is_self_contained(site):
+    allowed = (SITE_URL + "/", SITE_URL + '"', "https://code.claude.com/docs/", "http://www.w3.org/2000/svg")
+    for name in ("index.html", "404.html", "styles.css"):
+        text = (site / name).read_text()
+        for url in re.findall(r"""(?:https?:)?//[^\s"'<>)]+""", text):
+            assert url.startswith(tuple(a.rstrip('"') for a in allowed)), f"{name}: external URL {url}"
+        assert "@import" not in text and "<script src" not in text
+    html = (site / "index.html").read_text()
+    for needle in ("<title>", 'name="description"', 'property="og:title"', 'property="og:description"',
+                   'name="theme-color"', 'rel="icon" href="data:image/svg+xml', 'name="viewport"', 'lang="en"'):
+        assert needle in html, needle
+    # Honest status: early preview, simulated demo only, MIT.
+    assert "Early preview" in html and "simulated" in html and "MIT" in html
+    assert "/acceptance-optimizer:accept-setup" in html and "accept scan" in html
+
+
+def test_bootstrap_syntax():
+    if BASH:
+        assert subprocess.run([BASH, "-n", str(ROOT / "scripts" / "bootstrap.sh")]).returncode == 0
+    assert subprocess.run([SH, "-n", str(ROOT / "scripts" / "build-site.sh")]).returncode == 0
+    text = (ROOT / "scripts" / "bootstrap.sh").read_text()
+    assert "set -euo pipefail" in text
+    assert text.rstrip().splitlines()[-1] == 'main "$@"'  # a truncated download defines functions only
+
+
+@pytest.mark.skipif(not shutil.which("shellcheck"), reason="shellcheck not installed")
+def test_shellcheck():
+    for f in ("scripts/bootstrap.sh", "scripts/build-site.sh", "install.sh"):
+        p = subprocess.run(["shellcheck", "-S", "warning", str(ROOT / f)], capture_output=True, text=True)
+        assert p.returncode == 0, p.stdout
+
+
+@pytest.fixture(scope="module")
+def server(site):
+    """Serve the built site over local HTTP on a random port."""
+    import functools
+    import http.server
+    import threading
+
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(site)))
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}"
+    httpd.shutdown()
+
+
+def boot(home, site_url, *args, stdin_script=None, path=None):
+    """Run the served install.sh the way users do: curl ... | bash -s -- ARGS."""
+    env = dict(os.environ, HOME=str(home), ACCEPT_SITE_URL=site_url, PATH=path or os.environ["PATH"])
+    env.pop("ACCEPT_HOME", None)
+    env["CLAUDE_CONFIG_DIR"] = str(home / ".claude-config")  # never touch the real user config
+    if stdin_script is None:
+        cmd = f'curl -fsSL "{site_url}/install.sh" | bash -s -- ' + " ".join(args)
+        p = subprocess.run([BASH, "-c", cmd], capture_output=True, text=True, env=env, timeout=180)
+    else:
+        p = subprocess.run([BASH, "-s", "--", *args], input=stdin_script, capture_output=True, text=True,
+                           env=env, timeout=180)
+    return p.returncode, p.stdout + p.stderr
+
+
+@needs_bash_curl
+def test_bootstrap_installs_upgrades_and_uninstalls(server, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".local" / "bin").mkdir(parents=True)
+    (home / ".local" / "bin" / "mine").write_text("keep me\n")
+    code, out = boot(home, server, "--no-claude")
+    assert code == 0, out
+    root = home / ".acceptance-optimizer"
+    version = (ROOT / ".claude-plugin" / "plugin.json").read_text()
+    version = json.loads(version)["version"]
+    assert os.readlink(root / "current") == version
+    assert "Checksum OK" in out and "is not on your PATH" in out
+    assert "/acceptance-optimizer:accept-setup" in out and "accept scan && accept plan" in out
+    assert "claude plugin" not in out  # --no-claude: Claude Code untouched
+    accept = home / ".local" / "bin" / "accept"
+    assert os.readlink(accept) == str(root / "current" / "bin" / "accept")
+    p = subprocess.run([str(accept), "--help"], capture_output=True, text=True)
+    assert p.returncode == 0 and "scan" in p.stdout
+    p = subprocess.run(["accept-eval", "--help"], capture_output=True, text=True,
+                       env=dict(os.environ, PATH=f"{home}/.local/bin:{os.environ['PATH']}"))
+    assert p.returncode == 0
+    # Upgrade to the same version is idempotent.
+    before = sorted(str(p.relative_to(home)) for p in home.rglob("*"))
+    code, out2 = boot(home, server, "--no-claude")
+    assert code == 0, out2
+    assert sorted(str(p.relative_to(home)) for p in home.rglob("*")) == before
+    assert subprocess.run([str(accept), "--help"], capture_output=True).returncode == 0
+    code, out3 = boot(home, server, "--version")
+    assert code == 0 and f"installed: {version}" in out3
+    # Uninstall removes the install root and our links only.
+    code, out4 = boot(home, server, "--uninstall", "--no-claude")
+    assert code == 0, out4
+    assert not root.exists() and not os.path.lexists(accept)
+    assert (home / ".local" / "bin" / "mine").read_text() == "keep me\n"
+
+
+@needs_bash_curl
+def test_bootstrap_upgrades_to_a_new_version(tmp_path):
+    # Build a second release (0.3.0 -> 9.9.9) from a copy of the tree, outside git.
+    src = tmp_path / "src"
+    shutil.copytree(ROOT, src, ignore=shutil.ignore_patterns(".git", "dist", "__pycache__", ".pytest_cache", ".accept"))
+    home = tmp_path / "home"
+    home.mkdir()
+    build_site(tmp_path / "v1", root=src)
+    code, out = boot(home, (tmp_path / "v1").as_uri(), "--no-claude", "--dir", str(tmp_path / "inst"))
+    assert code == 0, out
+    pj = src / ".claude-plugin" / "plugin.json"
+    pj.write_text(pj.read_text().replace('"version": "0.3.0"', '"version": "9.9.9"'))
+    (src / "bin" / "accept-extra").write_text("#!/bin/sh\necho extra\n")
+    (src / "bin" / "accept-extra").chmod(0o755)
+    build_site(tmp_path / "v2", root=src)
+    code, out = boot(home, (tmp_path / "v2").as_uri(), "--no-claude", "--dir", str(tmp_path / "inst"))
+    assert code == 0, out
+    assert "Upgraded 0.3.0 -> 9.9.9" in out
+    assert os.readlink(tmp_path / "inst" / "current") == "9.9.9"
+    assert sorted(p.name for p in (tmp_path / "inst").iterdir() if not p.name.startswith(".")) == \
+        ["0.3.0", "9.9.9", "current"]  # the previous version is kept for a rollback
+    assert subprocess.run([str(home / ".local" / "bin" / "accept-extra")], capture_output=True,
+                          text=True).stdout == "extra\n"
+
+
+@needs_bash_curl
+def test_bootstrap_rejects_a_bad_checksum(site, tmp_path):
+    bad = tmp_path / "bad"
+    shutil.copytree(site, bad)
+    (bad / "acceptance-optimizer.tgz.sha256").write_text("0" * 64 + "  acceptance-optimizer.tgz\n")
+    home = tmp_path / "home"
+    home.mkdir()
+    code, out = boot(home, bad.as_uri(), "--no-claude")
+    assert code != 0 and "checksum mismatch" in out
+    assert not (home / ".acceptance-optimizer").exists() and not (home / ".local").exists()
+
+
+@needs_bash_curl
+def test_bootstrap_truncated_download_runs_nothing(site, tmp_path):
+    text = (site / "install.sh").read_text()
+    home = tmp_path / "home"
+    home.mkdir()
+    for cut in (len(text) // 3, len(text) // 2, len(text) - 12):
+        boot(home, site.as_uri(), "--no-claude", stdin_script=text[:cut])
+        assert list(home.iterdir()) == [], cut
+
+
+@needs_bash_curl
+def test_bootstrap_refuses_a_foreign_dir_and_old_python(server, tmp_path):
+    home = tmp_path / "home"
+    (home / "stuff").mkdir(parents=True)
+    (home / "stuff" / "notes.txt").write_text("x")
+    code, out = boot(home, server, "--no-claude", "--dir", str(home / "stuff"))
+    assert code != 0 and "not an acceptance-optimizer install root" in out
+    code, out = boot(home, server, "--uninstall", "--no-claude", "--dir", str(home / "stuff"))
+    assert code == 0 and (home / "stuff" / "notes.txt").exists()
+    fake = tmp_path / "fakebin"
+    fake.mkdir()
+    (fake / "python3").write_text("#!/bin/sh\necho 3.8.10\nexit 1\n")
+    (fake / "python3").chmod(0o755)
+    code, out = boot(home, server, "--no-claude", path=f"{fake}:{os.environ['PATH']}")
+    assert code != 0 and "3.9 or newer" in out
+
+
+@needs_bash_curl
+@pytest.mark.skipif(not shutil.which("claude"), reason="claude CLI not installed")
+def test_bootstrap_registers_the_claude_plugin(server, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    env = dict(os.environ, HOME=str(home), CLAUDE_CONFIG_DIR=str(home / ".claude-config"))
+    code, out = boot(home, server)
+    assert code == 0, out
+    assert "Registered the Claude Code plugin acceptance-optimizer@acceptance-optimizer" in out, out
+    p = subprocess.run(["claude", "plugin", "list"], capture_output=True, text=True, env=env, timeout=120)
+    assert "acceptance-optimizer@acceptance-optimizer" in p.stdout
+    assert str(home / ".acceptance-optimizer" / "current") in p.stdout  # loads in place from current
+    code, out = boot(home, server, "--uninstall")
+    assert code == 0 and "Uninstalled the Claude Code plugin" in out and "Removed the acceptance-optimizer marketplace" in out
+    p = subprocess.run(["claude", "plugin", "list"], capture_output=True, text=True, env=env, timeout=120)
+    assert "acceptance-optimizer@acceptance-optimizer" not in p.stdout

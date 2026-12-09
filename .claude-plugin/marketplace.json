@@ -1,14 +1,16 @@
 {
   "name": "acceptance-optimizer",
-  "description": "Marketplace for the acceptance-optimizer plugin.",
+  "description": "Marketplace for the acceptance-optimizer plugin. Add this directory (an unpacked download or a clone) as a local marketplace.",
   "owner": {
-    "name": "acceptance-optimizer contributors"
+    "name": "acceptance-optimizer contributors",
+    "url": "https://acceptance-optimizer.launchpa.dev"
   },
   "plugins": [
     {
       "name": "acceptance-optimizer",
       "source": "./",
-      "description": "Acceptance testing fitted to the project: diff-based selection, budgets, and a savings report."
+      "description": "Acceptance testing fitted to the project: diff-based selection, budgets, and a savings report.",
+      "homepage": "https://acceptance-optimizer.launchpa.dev"
     }
   ]
 }

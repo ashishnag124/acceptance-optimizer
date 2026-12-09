@@ -1,5 +1,7 @@
 #!/bin/sh
-# Install acceptance-optimizer into a repository, for use without the Claude Code plugin.
+# Per-project installer: copies acceptance-optimizer into one repository, for use without
+# the Claude Code plugin. (The machine-wide one-line installer served by the website is
+# scripts/bootstrap.sh; after it runs, this file is ~/.acceptance-optimizer/current/install.sh.)
 #
 #   sh install.sh [options] [TARGET]      TARGET defaults to the current directory
 #
@@ -21,7 +23,7 @@ TARGET=.
 BIN_DIR=scripts
 HOOK=0 WORKFLOW=0 SKILL_DIR= AGENTS=0 FORCE=0 CONFLICT=0
 
-usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 while [ $# -gt 0 ]; do
   case "$1" in

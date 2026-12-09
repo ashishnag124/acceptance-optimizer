@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>acceptance-optimizer: run only the acceptance tests a change needs</title>
+<meta name="description" content="A Claude Code plugin and portable CLI that fits acceptance testing to your project: it runs only the acceptance tests a change needs, within time and cost budgets, and reports the time and tokens saved. Early preview.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="__SITE_URL__/">
+<meta property="og:title" content="acceptance-optimizer: run only the acceptance tests a change needs">
+<meta property="og:description" content="A Claude Code plugin and portable CLI that runs only the acceptance tests a change needs and reports the time and tokens saved. Early preview, v__VERSION__.">
+<meta property="og:image" content="__PREVIEW_IMAGE__">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0a6b4b">
+<link rel="canonical" href="__SITE_URL__/">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230a6b4b'/%3E%3Cpath d='M8 16.5l5 5 11-12' fill='none' stroke='%23fff' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header>
+  <h1>acceptance-optimizer</h1>
+  <p class="lead">Acceptance testing fitted to your project: it runs only the acceptance tests a change needs, within time and cost budgets, and reports the time and tokens that saved.</p>
+  <div class="status" role="note">
+    <p><strong>Early preview, v__VERSION__.</strong> It has been validated on a simulated demo project only. There are no measurements from a real project yet. Expect rough edges, and read what the installer does before you run it.</p>
+  </div>
+</header>
+
+<main>
+  <h2 id="problem">The problem</h2>
+  <p>Acceptance suites grow: browser tests, scripts against a deployed URL, evals that start a model session. Every small change then waits on all of it, and a coding agent runs the whole suite and reads every log after each edit. The time and the token bill grow with the suite, not with the change.</p>
+
+  <h2 id="install">Install</h2>
+  <p>macOS or Linux, no sudo:</p>
+  <div class="install">
+    <pre><code id="cmd">curl -fsSL __SITE_URL__/install.sh | bash</code></pre>
+    <button class="copy" type="button" data-copy="cmd" hidden>Copy</button>
+  </div>
+  <p>The script downloads <a href="acceptance-optimizer.tgz">acceptance-optimizer.tgz</a>, checks its SHA-256, unpacks it to <code>~/.acceptance-optimizer/__VERSION__</code> (with a <code>current</code> link), links <code>accept</code> into <code>~/.local/bin</code>, and, if the <code>claude</code> command is present, registers the Claude Code plugin from that folder as a local marketplace. Running it again upgrades in place. <a href="install.sh">Read the script first</a>.</p>
+  <p>Options go after <code>bash -s --</code>, for example <code>curl -fsSL __SITE_URL__/install.sh | bash -s -- --no-claude</code>:</p>
+  <ul>
+    <li><code>--no-claude</code> install the CLI only; do not touch Claude Code</li>
+    <li><code>--dir DIR</code> install somewhere other than <code>~/.acceptance-optimizer</code></li>
+    <li><code>--uninstall</code> remove the plugin registration, the links and the install folder</li>
+    <li><code>--version</code> show the version the installer installs and the one installed</li>
+  </ul>
+
+  <h3>Then</h3>
+  <ul>
+    <li>With Claude Code: open it in a project and run <code>/acceptance-optimizer:accept-setup</code>.</li>
+    <li>Without Claude Code: <code>cd your-project &amp;&amp; accept scan &amp;&amp; accept plan</code>, then follow the review notes it prints.</li>
+  </ul>
+
+  <h3>Install the plugin by hand</h3>
+  <p>If you prefer not to pipe a script to bash, download and check the archive, then add the unpacked folder as a local marketplace (<a href="https://code.claude.com/docs/en/discover-plugins">Claude Code docs</a>):</p>
+<pre><code>curl -fsSLO __SITE_URL__/acceptance-optimizer.tgz
+curl -fsSLO __SITE_URL__/acceptance-optimizer.tgz.sha256
+sha256sum -c acceptance-optimizer.tgz.sha256    # macOS: shasum -a 256 -c
+tar -xzf acceptance-optimizer.tgz
+claude plugin marketplace add ./acceptance-optimizer
+claude plugin install acceptance-optimizer@acceptance-optimizer</code></pre>
+  <p>The site also serves a hosted marketplace file whose plugin entry is a checksum-pinned zip: <code>claude plugin marketplace add __SITE_URL__/marketplace.json</code>, then the same install command. To try it for one session without installing anything: <code>claude --plugin-url __SITE_URL__/acceptance-optimizer.zip</code>.</p>
+
+  <h2 id="how">How it works</h2>
+  <ol class="steps">
+    <li><strong>It notices.</strong> When a Claude Code session starts in a project that has acceptance tests but no plan, or a stale one, a script check adds one line to the session. Otherwise it stays silent. The check is a script and spends no tokens.</li>
+    <li><strong>One-command setup.</strong> <code>/acceptance-optimizer:accept-setup</code> scans the project, drafts <code>accept.json</code> (tiers, the source paths each test covers, budgets), asks only the judgement calls the script cannot make, and measures one full run. Changing your deploy script or CI needs your yes, once.</li>
+    <li><strong>Runs only what the change needs.</strong> <code>accept run</code> runs the cheap gate first, then smoke tests, then only the items whose paths the diff touches, in parallel and within time and cost budgets. A file it cannot map runs every scripted item, and a full run before promotion is the backstop.</li>
+    <li><strong>Reports what it saved.</strong> <code>accept eval</code> reports the time and the tokens and dollars saved against running everything, and a score out of 10 that drops when a full run catches something selection skipped.</li>
+  </ol>
+
+  <h3>What the demo showed (simulated)</h3>
+  <p>In the <strong>simulated</strong> demo project shipped with the docs (generated for the run: short Python checks and scaled-down waits, two hand-written model results and one real model call), routine changes used about 82% less test time and about 82% less test-run model spend than running the whole suite each time. The score was 4.0 out of 10, capped because a full run caught one test that selection had skipped (8.4 without that cap). These are not measurements on a real project. The full record is <code>docs/demo-walkthrough.md</code> in the download.</p>
+
+  <h2 id="changes">What it changes in your repository, and how to undo it</h2>
+  <table>
+    <thead><tr><th>Change</th><th>Undo</th></tr></thead>
+    <tbody>
+      <tr><td><code>accept.json</code>, the plan (commit it)</td><td>Delete the file.</td></tr>
+      <tr><td><code>.accept/</code>, run logs and history (add it to <code>.gitignore</code>)</td><td>Delete the folder.</td></tr>
+      <tr><td>Setup: deploy script and CI call <code>accept run</code> instead of the whole suite, a git pre-push hook runs <code>accept check</code>. Shown as a diff and applied only after you agree, in one commit.</td><td>Revert that commit.</td></tr>
+      <tr><td>Optional, by the per-project installer: <code>scripts/accept</code>, the pre-push hook, <code>.github/workflows/accept.yml</code>, a section in <code>AGENTS.md</code></td><td>Delete those files and the section. It never overwrites a file that differs unless you pass <code>--force</code>.</td></tr>
+    </tbody>
+  </table>
+  <p>Outside your repositories it adds <code>~/.acceptance-optimizer/</code>, links in <code>~/.local/bin</code> and, with Claude Code, one marketplace and one plugin in your user settings. <code>--uninstall</code> removes all of them.</p>
+
+  <h2 id="requirements">Requirements</h2>
+  <ul>
+    <li>Python 3.9 or newer, and git. The CLI has no other dependencies.</li>
+    <li>The installer: bash, curl and tar, on macOS or Linux.</li>
+    <li>Claude Code for the plugin (skills, the evaluator agent, hooks). Optional.</li>
+  </ul>
+
+  <h2 id="agents">Claude Code and other agents</h2>
+  <p><strong>Claude Code:</strong> installed as a plugin, it adds <code>accept</code> to the Bash tool's path, the setup and acceptance skills, an evaluator agent that returns a short report instead of logs, and hooks that keep new acceptance tests in the plan and remind the agent when it starts a broad run. They do nothing in a project without <code>accept.json</code>.</p>
+  <p><strong>Other agents and plain CI:</strong> the CLI works anywhere Python runs. The per-project installer copies it into a repository and can add the rules to <code>AGENTS.md</code>, the skill folder, the pre-push hook and a CI workflow:</p>
+<pre><code>sh ~/.acceptance-optimizer/current/install.sh --all --skill .agents/skills /path/to/repo</code></pre>
+
+  <h2 id="download">Download</h2>
+  <ul class="downloads">
+    <li><a href="acceptance-optimizer.tgz">acceptance-optimizer.tgz</a> (v__VERSION__, __TGZ_SIZE__)<br>SHA-256 <code>__TGZ_SHA256__</code> (<a href="acceptance-optimizer.tgz.sha256">checksum file</a>)</li>
+    <li><a href="acceptance-optimizer.zip">acceptance-optimizer.zip</a>, the same files (<a href="acceptance-optimizer.zip.sha256">checksum file</a>)</li>
+    <li><a href="install.sh">install.sh</a>, the installer above</li>
+    <li><a href="marketplace.json">marketplace.json</a>, the hosted Claude Code marketplace</li>
+  </ul>
+
+  <h2 id="licence">Licence</h2>
+  <p>MIT. The licence text is the <code>LICENSE</code> file in the download.</p>
+</main>
+
+<footer>
+  <p>acceptance-optimizer v__VERSION__, early preview. Plugin docs: <a href="https://code.claude.com/docs/en/plugins">Claude Code plugins</a>.</p>
+</footer>
+
+<script>
+document.querySelectorAll("button.copy").forEach(function (b) {
+  var src = document.getElementById(b.getAttribute("data-copy"));
+  if (!src || !navigator.clipboard) return;
+  b.hidden = false;
+  b.addEventListener("click", function () {
+    navigator.clipboard.writeText(src.textContent).then(function () {
+      b.textContent = "Copied";
+      setTimeout(function () { b.textContent = "Copy"; }, 1500);
+    }, function () { b.textContent = "Select and copy"; });
+  });
+});
+</script>
+</body>
+</html>

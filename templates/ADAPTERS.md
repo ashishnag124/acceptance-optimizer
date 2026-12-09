@@ -2,7 +2,7 @@
 
 The portable parts work with any agent that can run a shell command:
 
-1. `scripts/accept` and `scripts/accept-eval` in the repo (`install.sh` copies them).
+1. `scripts/accept` and `scripts/accept-eval` in the repo (`install.sh` copies them; after the one-line install from https://acceptance-optimizer.launchpa.dev it is `~/.acceptance-optimizer/current/install.sh`, and `accept` is also on `PATH` via `~/.local/bin`).
 2. The skill folder `skills/acceptance/` (a `SKILL.md` with only `name` and `description` in its frontmatter, per the Agent Skills format).
 3. Project instructions in `AGENTS.md`: paste `.accept/AGENTS.snippet.md` after `accept plan` (or `templates/AGENTS.fragment.md` before it).
 4. The git pre-push hook (`templates/pre-push`) and the CI workflow (`templates/github/accept.yml`). CI is the only hard gate.

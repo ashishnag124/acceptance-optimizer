@@ -1,6 +1,19 @@
 {
-  "description": "acceptance-optimizer: stop new acceptance tests that accept.json does not track; remind on broad acceptance runs. Set ACCEPT_OPTIMIZER_HOOKS=0 to turn off.",
+  "description": "acceptance-optimizer: at session start, one line when the project's acceptance testing needs attention (no plan, stale plan, not wired); register new acceptance tests in accept.json after they are written; remind on broad acceptance runs. ACCEPT_OPTIMIZER_HOOKS=0 turns them off; ACCEPT_OPTIMIZER_STRICT=1 blocks untracked new acceptance tests instead of registering them.",
   "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/session_start.py",
+            "args": [],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "Write",
@@ -19,6 +32,19 @@
           {
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/broad_run_reminder.py",
+            "args": [],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/new_acceptance_test.py",
             "args": [],
             "timeout": 10
           }
